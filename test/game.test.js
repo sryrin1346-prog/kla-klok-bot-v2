@@ -139,6 +139,7 @@ test('k text commands', async () => {
   assert.equal(await say('kbalance please'), undefined);
   assert.equal(await say('kbal is a nice word'), undefined);
   assert.match(await say('KBAL'), /1000/);
+  assert.match(await say('khelp'), /attachment:\/\/help\.png/);
   assert.match(await say('kadd <@42> 500'), /Only server admins/);
   assert.match(await say('kadd <@42> 500', { admin: true }), /1500/);
   assert.match(await say('kadd 500', { admin: true }), /Use `kadd/);

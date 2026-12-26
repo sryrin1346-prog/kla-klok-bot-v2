@@ -2,12 +2,15 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, InteractionContextType, LabelBuilder,
   MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import { fileURLToPath } from 'node:url';
 import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { parsePrefix } from './prefix.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const MAX_GRANT = 1_000_000;
+// Redraw with `node scripts/draw.mjs` when the commands change.
+const HELP_IMAGE = fileURLToPath(new URL('../assets/help.png', import.meta.url));
 
 export const commands = [
   ['klaklok', 'Open a Kla Klok table in this channel'],
@@ -184,6 +187,11 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
         const lines = store.leaderboard(guild).map((p, n) => `${n + 1}. <@${p.user}>: ${p.balance}`);
         return i.reply({ content: lines.join('\n') || 'No players yet.', allowedMentions: { parse: [] } });
       }
+      case 'help':
+        return i.reply(cards(
+          [card().addMediaGalleryComponents(picture('help.png'))],
+          [{ attachment: HELP_IMAGE, name: 'help.png' }],
+        ));
       case 'rules':
         return i.reply(ephemeral(
           `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +

@@ -1,6 +1,6 @@
 // Text commands such as `kbal` and `kjak 100`. The slash commands work alongside them.
-const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules' };
-const COMMAND = /^k(bal|jak|add|daily|top|rules)(?![a-z])(.*)$/is;
+const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help' };
+const COMMAND = /^k(bal|jak|add|daily|top|rules|help)(?![a-z])(.*)$/is;
 const AMOUNT = /^#?(\d{1,12})$/;
 
 export const USAGE = {

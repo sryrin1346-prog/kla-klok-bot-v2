@@ -56,3 +56,29 @@ for (const [name, shapes] of Object.entries(art)) {
   </svg>`;
   await sharp(Buffer.from(svg)).png({ palette: true }).toFile(`assets/${name}.png`);
 }
+
+// The picture `khelp` sends: the six symbols and every command.
+const HELP = [
+  ['kjak  or  kjak 100', '/klaklok', 'Open a table (100 = your bet per tap)'],
+  ['kbal', '/balance', 'See your coins'],
+  ['kdaily', '/daily', 'Claim 500 free coins every 24 hours'],
+  ['ktop', '/leaderboard', 'Richest players in the server'],
+  ['krules', '/rules', 'How to play'],
+  ['kadd @player 500', '/addmoney', 'Give coins (admins only)'],
+];
+const rows = HELP.map(([text, slash, what], n) => {
+  const y = 250 + n * 92;
+  return `<rect x="24" y="${y}" width="752" height="80" rx="14" fill="#fdf0cf"/>
+    <text x="46" y="${y + 34}" font-size="28" font-weight="bold" fill="${INK}">${text}</text>
+    <text x="754" y="${y + 34}" font-size="24" text-anchor="end" fill="#8a5a10">${slash}</text>
+    <text x="46" y="${y + 65}" font-size="22" fill="${INK}">${what}</text>`;
+}).join('');
+const help = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="820" font-family="DejaVu Sans, sans-serif">
+  <rect width="800" height="820" rx="24" fill="#2b1b12"/>
+  <text x="400" y="66" font-size="40" font-weight="bold" text-anchor="middle" fill="#e0a526">Kla Klok commands</text>
+  ${rows}
+</svg>`;
+const symbols = await Promise.all(Object.keys(art).map(async (name, n) => ({
+  input: await sharp(`assets/${name}.png`).resize(112, 112).toBuffer(), left: 34 + n * 124, top: 108,
+})));
+await sharp(Buffer.from(help)).composite(symbols).png({ palette: true }).toFile('assets/help.png');
