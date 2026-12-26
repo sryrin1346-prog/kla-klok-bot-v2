@@ -4,7 +4,7 @@ import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { commands, createBot } from './bot.js';
 import { openStore } from './store.js';
 
-const token = process.env.DISCORD_TOKEN;
+const token = process.env.DISCORD_TOKEN || process.env.BOT_TOKEN;
 if (!token) {
   console.error('Missing DISCORD_TOKEN. Add your bot token as an environment variable.');
   process.exit(1);
