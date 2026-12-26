@@ -59,12 +59,12 @@ for (const [name, shapes] of Object.entries(art)) {
 
 // The picture `khelp` sends: the six symbols and every command.
 const HELP = [
-  ['kjak  or  kjak 100', '/klaklok', 'Open a table (100 = your bet per tap)'],
+  ['kjak  or  kjak 100', '/klaklok', 'Pick a symbol and spin (100 = your bet)'],
   ['kbal', '/balance', 'See your coins'],
   ['kdaily', '/daily', 'Claim 500 free coins every 24 hours'],
-  ['ktop', '/leaderboard', 'Richest players in the server'],
+  ['ktop', '/leaderboard', 'Richest players everywhere'],
   ['krules', '/rules', 'How to play'],
-  ['kadd @player 500', '/addmoney', 'Give coins (admins only)'],
+  ['kadd @player 500', '/addmoney', 'Give coins (bot owner only)'],
 ];
 const rows = HELP.map(([text, slash, what], n) => {
   const y = 250 + n * 92;

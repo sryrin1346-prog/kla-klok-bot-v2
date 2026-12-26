@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, InteractionContextType, LabelBuilder,
-  MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
+  MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { fileURLToPath } from 'node:url';
 import { SYMBOLS, rollDice } from './game.js';
@@ -14,10 +14,10 @@ const MAX_GRANT = 1_000_000;
 const HELP_IMAGE = fileURLToPath(new URL('../assets/help.png', import.meta.url));
 
 export const commands = [
-  ['klaklok', 'Open a Kla Klok table in this channel'],
+  ['klaklok', 'Pick a symbol and spin'],
   ['balance', 'See how many coins you have'],
   ['daily', `Claim ${DAILY_AMOUNT} free coins every 24 hours`],
-  ['leaderboard', 'Richest players in this server'],
+  ['leaderboard', 'Richest players everywhere'],
   ['rules', 'How to play Kla Klok'],
 ].map(([name, description]) =>
   new SlashCommandBuilder().setName(name).setDescription(description)
@@ -25,9 +25,8 @@ export const commands = [
 );
 
 commands.push(
-  new SlashCommandBuilder().setName('addmoney').setDescription('Admin only: give coins to a player')
+  new SlashCommandBuilder().setName('addmoney').setDescription('Bot owner only: give coins to a player')
     .setContexts(InteractionContextType.Guild)
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
     .addIntegerOption((o) => o.setName('amount').setDescription('How many coins')
       .setMinValue(1).setMaxValue(MAX_GRANT).setRequired(true))
@@ -61,44 +60,29 @@ const cards = (containers, files = []) => ({
   components: containers, files, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
 });
 
-function fit(lines, max = 3500) {
-  let out = '';
-  for (const [i, line] of lines.entries()) {
-    if (out.length + line.length > max) return `${out}…and ${lines.length - i} more`;
-    out += `${line}\n`;
-  }
-  return out;
-}
-
-export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {} } = {}) {
-  const rounds = new Map(); // channelId -> open round
+export function createBot(store, {
+  tableMs = 60_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {}, isOwner = () => false,
+} = {}) {
+  const rounds = new Map(); // round id -> table waiting for its player to pick
   // Uploaded picture if there is one, otherwise the plain emoji.
   const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
 
   function table(round) {
-    const byUser = new Map();
-    for (const b of store.bets(round.id)) {
-      byUser.set(b.user, [...(byUser.get(b.user) ?? []), `${icon(b.symbol)} ${b.amount}`]);
-    }
-    const lines = [...byUser].map(([user, bets]) => `<@${user}>: ${bets.join('  ')}`);
-    const id = (...parts) => ['kk', round.id, ...parts].join(':');
     const keys = Object.keys(SYMBOLS);
-    const row = (...items) => new ActionRowBuilder().addComponents(items);
-    const symbolRow = (slice) => row(...slice.map((k) => button(id('bet', k), SYMBOLS[k].name, ButtonStyle.Primary).setEmoji(icon(k))));
+    const row = (slice) => new ActionRowBuilder().addComponents(slice.map(
+      (k) => button(`kk:${round.id}:bet:${k}`, SYMBOLS[k].name, ButtonStyle.Primary).setEmoji(icon(k)),
+    ));
     const container = card()
       .addTextDisplayComponents(text(
         '### Kla Klok ខ្លាឃ្លោក\n' +
-        `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
-        (fit(lines) || '*No bets yet.*') +
-        (round.stake ? `\n\n<@${round.host}>, each of your taps bets **${round.stake}**.` : ''),
+        `<@${round.host}>, pick a symbol and the dice spin right away.` +
+        (round.stake ? `\nYour bet: **${coins(round.stake)}**` : ''),
       ))
       .addSeparatorComponents((s) => s)
-      .addActionRowComponents(
-        symbolRow(keys.slice(0, 3)),
-        symbolRow(keys.slice(3)),
-        row(button(id('clear'), 'Clear my bets'), button(id('roll'), 'Roll now', ButtonStyle.Success)),
-      )
-      .addTextDisplayComponents(text('-# Tap a symbol and type how much you want to bet.'));
+      .addActionRowComponents(row(keys.slice(0, 3)), row(keys.slice(3)));
+    if (!round.stake) {
+      container.addTextDisplayComponents(text('-# After you pick, type how much you want to bet.'));
+    }
     return cards([container]);
   }
 
@@ -118,14 +102,33 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       );
   }
 
-  async function finish(round) {
-    if (rounds.get(round.channelId) !== round) return;
-    rounds.delete(round.channelId);
+  // Removes a table so it can only be played once.
+  function close(round) {
     clearTimeout(round.timer);
+    return rounds.delete(round.id);
+  }
+
+  async function expire(round) {
+    if (!close(round)) return;
+    await round.command.editReply(cards([card().addTextDisplayComponents(text('Table closed, no bet was placed.'))]))
+      .catch(console.error);
+  }
+
+  // Takes the bet and spins at once. The table stays open if the player can't afford it.
+  async function play(i, round, symbol, amount) {
+    if (!store.placeBet(round.id, i.user.id, symbol, amount)) {
+      return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(i.user.id))}. Bet less or try /daily.`));
+    }
+    close(round); // before any await, so a second tap can't bet again
+    await i.deferUpdate().catch(console.error);
+    return spin(round);
+  }
+
+  async function spin(round) {
     try {
       // Settle before any network call, so a Discord error can't strand coins.
       const dice = roll();
-      const results = store.settle(round.id, dice);
+      const [result] = store.settle(round.id, dice);
       const show = (containers, files) => round.command.editReply(cards(containers, files));
       const reels = async (draw, name) => ({ attachment: await draw(dice), name });
 
@@ -140,18 +143,18 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
         console.error(err);
       }
 
-      const outcome = (net) =>
-        net > 0 ? `won **${net}** coins` : net < 0 ? `lost **${-net}** coins` : 'broke even';
-      const lines = results
-        .sort((a, b) => b.net - a.net)
-        .map((r) => `<@${r.user}> ${outcome(r.net)} (balance ${r.balance})`);
+      const { user, symbol, staked, net, balance } = result;
+      const outcome = net > 0 ? `You won **${coins(net)}** coins` : `You lost **${coins(-net)}** coins`;
       // The winnings sit under the roll.
       await show(
         [card()
           .addTextDisplayComponents(text(`### ${dice.map((d) => SYMBOLS[d].name).join(' · ')}`))
           .addMediaGalleryComponents(picture('dice.png'))
           .addSeparatorComponents((s) => s)
-          .addTextDisplayComponents(text(fit(lines) || 'Nobody bet this round.'))],
+          .addTextDisplayComponents(text(
+            `<@${user}> bet **${coins(staked)}** on ${icon(symbol)} ${SYMBOLS[symbol].name}\n` +
+            `${outcome} (balance ${coins(balance)})`,
+          ))],
         [await reels(resultImage, 'dice.png')],
       );
     } catch (err) {
@@ -161,23 +164,25 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
   }
 
   async function onCommand(i) {
-    const { guildId: guild, channelId, user } = i;
+    const { channelId, user } = i;
     switch (i.commandName) {
       case 'klaklok': {
-        if (rounds.has(channelId)) return i.reply(ephemeral('A table is already open in this channel.'));
-        const round = { id: i.id, channelId, host: user.id, command: i, stake: i.stake, endsAt: Date.now() + bettingMs };
-        rounds.set(channelId, round);
+        if ([...rounds.values()].some((r) => r.host === user.id && r.channelId === channelId)) {
+          return i.reply(ephemeral('You already have a table open here. Pick a symbol on it.'));
+        }
+        const round = { id: i.id, channelId, host: user.id, command: i, stake: i.stake };
+        rounds.set(round.id, round);
         try {
           await i.reply(table(round));
         } catch (err) {
-          rounds.delete(channelId);
+          rounds.delete(round.id);
           throw err;
         }
-        round.timer = setTimeout(() => finish(round), bettingMs);
+        round.timer = setTimeout(() => expire(round), tableMs);
         return;
       }
       case 'balance': {
-        const { balance, won, lost } = store.totals(guild, user.id);
+        const { balance, won, lost } = store.totals(user.id);
         const net = won - lost;
         return i.reply(privateEmbed(new EmbedBuilder()
           .setTitle('💰 Your balance')
@@ -190,7 +195,7 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
           )));
       }
       case 'daily': {
-        const r = store.daily(guild, user.id);
+        const r = store.daily(user.id);
         const embed = new EmbedBuilder().setColor(r.claimed ? 0x3ba55d : 0xe0a526);
         embed.setDescription(r.claimed
           ? `*“${inspire()}”*\n\n<@${user.id}>, **+${coins(DAILY_AMOUNT)}** coins are yours.\nBalance: **${coins(r.balance)}**`
@@ -198,27 +203,27 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
         return i.reply(privateEmbed(embed.setTitle(r.claimed ? '🌅 A new day, a new chance' : '⏳ Your next reward is on its way')));
       }
       case 'addmoney': {
-        // Discord hides the command from non-admins, but server settings can override that.
-        if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
-          return i.reply(ephemeral('Only server admins can add coins.'));
-        }
+        // Coins count in every server, so a server admin must not be able to make them.
+        if (!isOwner(user.id)) return i.reply(ephemeral('Only the bot owner can add coins.'));
         const player = i.options.getUser('player', true);
         if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
         const amount = i.options.getInteger('amount', true);
-        const balance = store.addCoins(guild, player.id, amount);
+        const balance = store.addCoins(player.id, amount);
         return i.reply({
           content: `<@${user.id}> gave <@${player.id}> **${amount}** coins. Balance: **${balance}**.`,
           allowedMentions: { parse: [] },
         });
       }
       case 'leaderboard': {
-        const top = store.leaderboard(guild);
+        const top = store.leaderboard();
         if (!top.length) return i.reply({ content: 'No players yet.' });
         // Looking up names can take longer than the 3 seconds Discord allows for a first answer.
         await i.deferReply?.();
         const players = await Promise.all(top.map(async ({ user: id, balance }) => {
           const member = await i.guild?.members.fetch(id).catch(() => null);
-          return { name: member?.displayName ?? 'Left the server', balance };
+          // Players from other servers aren't members here, so fall back to their account name.
+          const account = member ? null : await i.client?.users.fetch(id).catch(() => null);
+          return { name: member?.displayName ?? account?.displayName ?? 'Player', balance };
         }));
         return i.editReply(cards(
           [card().addMediaGalleryComponents(picture('top.png'))],
@@ -233,33 +238,32 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       case 'rules':
         return i.reply(ephemeral(
           `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +
-          'Bet on any symbols. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
+          'Pick one symbol and the dice spin. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
           'If it does not show, you lose that bet. Coins are for fun only and have no money value.',
         ));
     }
   }
 
-  const openRound = (i, roundId) => {
-    const round = rounds.get(i.channelId);
-    return round?.id === roundId ? round : undefined;
-  };
-  const closed = ephemeral('Betting is closed for that table.');
+  // The table a button or form belongs to, or a reply saying why it can't be used.
+  function useTable(i, roundId) {
+    const round = rounds.get(roundId);
+    if (!round) return { refusal: ephemeral('That table is closed. Type kjak or /klaklok to play.') };
+    if (round.host !== i.user.id) {
+      return { refusal: ephemeral(`That is <@${round.host}>'s table. Type kjak or /klaklok to open your own.`) };
+    }
+    return { round };
+  }
 
   async function onBet(i) {
     const [prefix, roundId, , symbol] = i.customId.split(':');
     if (prefix !== 'kk') return;
-    // The table may have rolled while the player was typing.
-    const round = openRound(i, roundId);
-    if (!round) return i.reply(closed);
+    // The table may have closed while the player was typing.
+    const { round, refusal } = useTable(i, roundId);
+    if (refusal) return i.reply(refusal);
     const typed = i.fields.getTextInputValue('amount').replace(/[\s,]/g, '');
     const amount = Number(typed);
     if (!/^\d+$/.test(typed) || amount < 1) return i.reply(ephemeral('Type a whole number of coins, like 100.'));
-    if (!store.placeBet(round.id, i.guildId, i.user.id, symbol, amount)) {
-      return i.reply(ephemeral(
-        `Not enough coins. You have ${store.balance(i.guildId, i.user.id)}. Bet less or try /daily.`,
-      ));
-    }
-    return i.update(table(round));
+    return play(i, round, symbol, amount);
   }
 
   // Makes a `k...` message look like a slash command, so both run the same code.
@@ -278,9 +282,9 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       id: message.id,
       guildId: message.guildId,
       guild: message.guild,
+      client: message.client,
       channelId: message.channelId,
       user: message.author,
-      memberPermissions: message.member?.permissions,
       options: { getUser: () => message.mentions.users.get(player), getInteger: () => amount },
       // Text messages can't be private, so "only you" replies are sent as normal replies.
       reply,
@@ -303,32 +307,13 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
   }
 
   async function onButton(i) {
-    const [prefix, roundId, action, value] = i.customId.split(':');
-    if (prefix !== 'kk') return;
-    const round = openRound(i, roundId);
-    if (!round) return i.reply(closed);
-
-    if (action === 'bet') {
-      // Whoever opened the table with `kjak 100` bets that amount without the pop-up.
-      if (!round.stake || i.user.id !== round.host) {
-        return i.showModal(betForm(round, value, store.balance(i.guildId, i.user.id)));
-      }
-      if (!store.placeBet(round.id, i.guildId, i.user.id, value, round.stake)) {
-        return i.reply(ephemeral(
-          `Not enough coins to bet ${round.stake}. You have ${store.balance(i.guildId, i.user.id)}.`,
-        ));
-      }
-      return i.update(table(round));
-    }
-    if (action === 'clear') {
-      store.clearBets(round.id, i.user.id);
-      return i.update(table(round));
-    }
-    if (action === 'roll') {
-      if (i.user.id !== round.host) return i.reply(ephemeral('Only the person who opened the table can roll early.'));
-      await i.deferUpdate();
-      return finish(round);
-    }
+    const [prefix, roundId, action, symbol] = i.customId.split(':');
+    if (prefix !== 'kk' || action !== 'bet') return;
+    const { round, refusal } = useTable(i, roundId);
+    if (refusal) return i.reply(refusal);
+    // `kjak 100` already says how much, so no pop-up.
+    if (round.stake) return play(i, round, symbol, round.stake);
+    return i.showModal(betForm(round, symbol, store.balance(i.user.id)));
   }
 
   return {
