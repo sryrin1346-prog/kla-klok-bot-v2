@@ -119,6 +119,41 @@ test('only admins can add coins', async () => {
   assert.equal(store.balance('g', 'p'), 1250);
 });
 
+test('k text commands', async () => {
+  const store = openStore(':memory:');
+  const bot = createBot(store);
+  const say = async (content, { user = 'host', admin = false } = {}) => {
+    const sent = [];
+    await bot.handleMessage({
+      content, id: 'm1', guildId: 'g', channelId: 'c', author: { id: user },
+      inGuild: () => true,
+      member: { permissions: { has: () => admin } },
+      mentions: { users: new Map([['42', { id: '42' }]]) },
+      reply: async (p) => {
+        sent.push(JSON.stringify(p));
+        return { edit: async () => {} };
+      },
+    });
+    return sent[0];
+  };
+  assert.equal(await say('kbalance please'), undefined);
+  assert.equal(await say('kbal is a nice word'), undefined);
+  assert.match(await say('KBAL'), /1000/);
+  assert.match(await say('kadd <@42> 500'), /Only server admins/);
+  assert.match(await say('kadd <@42> 500', { admin: true }), /1500/);
+  assert.match(await say('kadd 500', { admin: true }), /Use `kadd/);
+  assert.match(await say('kjak abc'), /Use `kjak/);
+
+  assert.match(await say('kjak #100'), /each of your taps bets \*\*100\*\*/);
+  const tap = fake('host', { customId: 'kk:m1:bet:tiger' });
+  await bot.handle(tap);
+  assert.equal(store.balance('g', 'host'), 900); // bet straight away, no pop-up
+  const other = fake('a', { customId: 'kk:m1:bet:tiger' });
+  await bot.handle(other);
+  assert.equal(other.sent[0].custom_id, 'kk:m1:bet:tiger'); // others still type an amount
+  bot.shutdown();
+});
+
 test('rejects overdraft, refunds on clear and shutdown, daily once a day', async () => {
   const store = openStore(':memory:');
   assert.equal(store.placeBet('r', 'g', 'u', 'fish', 1001), false);

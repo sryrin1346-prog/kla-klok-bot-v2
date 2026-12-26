@@ -4,6 +4,7 @@ import {
 } from 'discord.js';
 import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
+import { parsePrefix } from './prefix.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const MAX_GRANT = 1_000_000;
@@ -70,7 +71,8 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       .addTextDisplayComponents(text(
         '### Kla Klok ខ្លាឃ្លោក\n' +
         `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
-        (fit(lines) || '*No bets yet.*'),
+        (fit(lines) || '*No bets yet.*') +
+        (round.stake ? `\n\n<@${round.host}>, each of your taps bets **${round.stake}**.` : ''),
       ))
       .addSeparatorComponents((s) => s)
       .addActionRowComponents(
@@ -145,7 +147,7 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
     switch (i.commandName) {
       case 'klaklok': {
         if (rounds.has(channelId)) return i.reply(ephemeral('A table is already open in this channel.'));
-        const round = { id: i.id, channelId, host: user.id, command: i, endsAt: Date.now() + bettingMs };
+        const round = { id: i.id, channelId, host: user.id, command: i, stake: i.stake, endsAt: Date.now() + bettingMs };
         rounds.set(channelId, round);
         try {
           await i.reply(table(round));
@@ -214,13 +216,61 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
     return i.update(table(round));
   }
 
+  // Makes a `k...` message look like a slash command, so both run the same code.
+  function fromMessage(message, { name, player, amount }) {
+    let sent;
+    return {
+      commandName: name,
+      stake: name === 'klaklok' ? amount : undefined,
+      id: message.id,
+      guildId: message.guildId,
+      channelId: message.channelId,
+      user: message.author,
+      memberPermissions: message.member?.permissions,
+      options: { getUser: () => message.mentions.users.get(player), getInteger: () => amount },
+      // Text messages can't be private, so "only you" replies are sent as normal replies.
+      reply: async ({ flags = 0, ...payload }) => {
+        sent = await message.reply({
+          ...payload,
+          flags: flags & ~MessageFlags.Ephemeral,
+          allowedMentions: { parse: [], repliedUser: false },
+        });
+      },
+      editReply: (payload) => sent.edit(payload),
+    };
+  }
+
+  async function onMessage(message) {
+    if (!message.inGuild() || message.author.bot || message.webhookId) return;
+    const command = parsePrefix(message.content);
+    if (!command) return;
+    const i = fromMessage(message, command);
+    if (command.usage) return i.reply(ephemeral(command.usage));
+    if (command.name === 'addmoney') {
+      if (command.amount > MAX_GRANT) return i.reply(ephemeral(`You can add up to ${MAX_GRANT} coins at a time.`));
+      if (!i.options.getUser()) return i.reply(ephemeral('I could not find that player.'));
+    }
+    return onCommand(i);
+  }
+
   async function onButton(i) {
     const [prefix, roundId, action, value] = i.customId.split(':');
     if (prefix !== 'kk') return;
     const round = openRound(i, roundId);
     if (!round) return i.reply(closed);
 
-    if (action === 'bet') return i.showModal(betForm(round, value, store.balance(i.guildId, i.user.id)));
+    if (action === 'bet') {
+      // Whoever opened the table with `kjak 100` bets that amount without the pop-up.
+      if (!round.stake || i.user.id !== round.host) {
+        return i.showModal(betForm(round, value, store.balance(i.guildId, i.user.id)));
+      }
+      if (!store.placeBet(round.id, i.guildId, i.user.id, value, round.stake)) {
+        return i.reply(ephemeral(
+          `Not enough coins to bet ${round.stake}. You have ${store.balance(i.guildId, i.user.id)}.`,
+        ));
+      }
+      return i.update(table(round));
+    }
     if (action === 'clear') {
       store.clearBets(round.id, i.user.id);
       return i.update(table(round));
@@ -233,6 +283,7 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
   }
 
   return {
+    handleMessage: onMessage,
     async handle(i) {
       if (!i.inGuild()) return;
       if (i.isChatInputCommand()) return onCommand(i);

@@ -19,15 +19,25 @@ store.refundAll(); // bets left over from a crash
 
 const icons = {};
 const bot = createBot(store, { icons });
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+let client;
 
-client.once(Events.ClientReady, async (c) => {
-  await uploadEmojis(c.application, icons).catch((err) => console.error('Could not upload symbol images, using emoji', err));
-  await c.application.commands.set(commands);
-  console.log(`Logged in as ${c.user.tag}. Invite: https://discord.com/oauth2/authorize?client_id=${c.user.id}&scope=bot+applications.commands`);
-});
-client.on(Events.InteractionCreate, (i) => bot.handle(i).catch((err) => console.error('Interaction failed', err)));
-client.on(Events.Error, (err) => console.error(err));
+async function start(textCommands) {
+  client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      ...(textCommands ? [GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] : []),
+    ],
+  });
+  client.once(Events.ClientReady, async (c) => {
+    await uploadEmojis(c.application, icons).catch((err) => console.error('Could not upload symbol images, using emoji', err));
+    await c.application.commands.set(commands);
+    console.log(`Logged in as ${c.user.tag}. Invite: https://discord.com/oauth2/authorize?client_id=${c.user.id}&scope=bot+applications.commands`);
+  });
+  client.on(Events.InteractionCreate, (i) => bot.handle(i).catch((err) => console.error('Interaction failed', err)));
+  client.on(Events.MessageCreate, (m) => bot.handleMessage(m).catch((err) => console.error('Text command failed', err)));
+  client.on(Events.Error, (err) => console.error(err));
+  await client.login(token);
+}
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, async () => {
@@ -38,4 +48,11 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
-await client.login(token);
+// Reading messages needs a switch in the Discord portal. Without it, keep the slash commands working.
+try {
+  await start(true);
+} catch (err) {
+  if (err.message !== 'Used disallowed intents') throw err;
+  console.error('Text commands are off: enable "Message Content Intent" under Bot in the Discord Developer Portal, then restart.');
+  await start(false);
+}
