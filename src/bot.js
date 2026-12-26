@@ -1,0 +1,175 @@
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
+  InteractionContextType, MessageFlags, SlashCommandBuilder,
+} from 'discord.js';
+import { SYMBOLS, rollDice } from './game.js';
+import { DAILY_AMOUNT } from './store.js';
+
+const CHIPS = [10, 50, 100, 500];
+
+export const commands = [
+  ['klaklok', 'Open a Kla Klok table in this channel'],
+  ['balance', 'See how many coins you have'],
+  ['daily', `Claim ${DAILY_AMOUNT} free coins every 24 hours`],
+  ['leaderboard', 'Richest players in this server'],
+  ['rules', 'How to play Kla Klok'],
+].map(([name, description]) =>
+  new SlashCommandBuilder().setName(name).setDescription(description)
+    .setContexts(InteractionContextType.Guild).toJSON(),
+);
+
+const label = (key) => `${SYMBOLS[key].emoji} ${SYMBOLS[key].name}`;
+const button = (id, text, style = ButtonStyle.Secondary) =>
+  new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
+const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
+
+function fit(lines, max = 3500) {
+  let out = '';
+  for (const [i, line] of lines.entries()) {
+    if (out.length + line.length > max) return `${out}…and ${lines.length - i} more`;
+    out += `${line}\n`;
+  }
+  return out;
+}
+
+export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = rollDice } = {}) {
+  const rounds = new Map(); // channelId -> open round
+  const chips = new Map(); // guild:user -> selected chip
+  const chipOf = (i) => chips.get(`${i.guildId}:${i.user.id}`) ?? CHIPS[0];
+
+  function table(round) {
+    const byUser = new Map();
+    for (const b of store.bets(round.id)) {
+      byUser.set(b.user, [...(byUser.get(b.user) ?? []), `${SYMBOLS[b.symbol].emoji} ${b.amount}`]);
+    }
+    const lines = [...byUser].map(([user, bets]) => `<@${user}>: ${bets.join('  ')}`);
+    const embed = new EmbedBuilder()
+      .setTitle('🎲 Kla Klok ខ្លាឃ្លោក')
+      .setColor(0xe0a526)
+      .setDescription(
+        `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
+        (fit(lines) || '*No bets yet.*'),
+      )
+      .setFooter({ text: 'Pick a chip (default 10), then tap symbols. Each tap bets one chip.' });
+
+    const id = (...parts) => ['kk', round.id, ...parts].join(':');
+    const keys = Object.keys(SYMBOLS);
+    const row = (...items) => new ActionRowBuilder().addComponents(items);
+    const symbolRow = (slice) => row(...slice.map((k) => button(id('bet', k), label(k), ButtonStyle.Primary)));
+    return {
+      embeds: [embed],
+      components: [
+        symbolRow(keys.slice(0, 3)),
+        symbolRow(keys.slice(3)),
+        row(...CHIPS.map((c) => button(id('chip', c), `Chip ${c}`))),
+        row(button(id('clear'), 'Clear my bets'), button(id('roll'), 'Roll now', ButtonStyle.Success)),
+      ],
+    };
+  }
+
+  async function finish(round) {
+    if (rounds.get(round.channelId) !== round) return;
+    rounds.delete(round.channelId);
+    clearTimeout(round.timer);
+    try {
+      // Settle before any network call, so a Discord error can't strand coins.
+      const dice = roll();
+      const results = store.settle(round.id, dice);
+      const show = (embed) => round.command.editReply({ embeds: [embed], components: [] });
+      const embed = new EmbedBuilder().setTitle('🎲 Shaking the dice…').setColor(0xe0a526);
+      await show(embed).catch(console.error);
+      await new Promise((r) => setTimeout(r, shakeMs));
+      const lines = results
+        .sort((a, b) => b.net - a.net)
+        .map((r) => `<@${r.user}>: **${r.net > 0 ? '+' : ''}${r.net}** (balance ${r.balance})`);
+      await show(
+        embed
+          .setTitle(dice.map((d) => SYMBOLS[d].emoji).join('  '))
+          .setDescription(`**${dice.map((d) => SYMBOLS[d].name).join(' · ')}**\n\n${fit(lines) || 'Nobody bet this round.'}`),
+      );
+    } catch (err) {
+      console.error('Round failed', err);
+      store.refundRound(round.id);
+    }
+  }
+
+  async function onCommand(i) {
+    const { guildId: guild, channelId, user } = i;
+    switch (i.commandName) {
+      case 'klaklok': {
+        if (rounds.has(channelId)) return i.reply(ephemeral('A table is already open in this channel.'));
+        const round = { id: i.id, channelId, host: user.id, command: i, endsAt: Date.now() + bettingMs };
+        rounds.set(channelId, round);
+        try {
+          await i.reply(table(round));
+        } catch (err) {
+          rounds.delete(channelId);
+          throw err;
+        }
+        round.timer = setTimeout(() => finish(round), bettingMs);
+        return;
+      }
+      case 'balance':
+        return i.reply(ephemeral(`You have **${store.balance(guild, user.id)}** coins.`));
+      case 'daily': {
+        const r = store.daily(guild, user.id);
+        return i.reply(ephemeral(r.claimed
+          ? `You claimed ${DAILY_AMOUNT} coins. Balance: **${r.balance}**.`
+          : `Already claimed. Come back <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+      }
+      case 'leaderboard': {
+        const lines = store.leaderboard(guild).map((p, n) => `${n + 1}. <@${p.user}>: ${p.balance}`);
+        return i.reply({ content: lines.join('\n') || 'No players yet.', allowedMentions: { parse: [] } });
+      }
+      case 'rules':
+        return i.reply(ephemeral(
+          `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map(label).join(', ')}.\n` +
+          'Bet on any symbols. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
+          'If it does not show, you lose that bet. Coins are for fun only and have no money value.',
+        ));
+    }
+  }
+
+  async function onButton(i) {
+    const [prefix, roundId, action, value] = i.customId.split(':');
+    if (prefix !== 'kk') return;
+    const round = rounds.get(i.channelId);
+    if (!round || round.id !== roundId) return i.reply(ephemeral('Betting is closed for that table.'));
+
+    if (action === 'chip') {
+      chips.set(`${i.guildId}:${i.user.id}`, Number(value));
+      return i.reply(ephemeral(`Your chip is now **${value}**. Balance: ${store.balance(i.guildId, i.user.id)}.`));
+    }
+    if (action === 'bet') {
+      if (!store.placeBet(round.id, i.guildId, i.user.id, value, chipOf(i))) {
+        return i.reply(ephemeral(
+          `Not enough coins for a ${chipOf(i)} chip. You have ${store.balance(i.guildId, i.user.id)}. Try a smaller chip or /daily.`,
+        ));
+      }
+      return i.update(table(round));
+    }
+    if (action === 'clear') {
+      store.clearBets(round.id, i.user.id);
+      return i.update(table(round));
+    }
+    if (action === 'roll') {
+      if (i.user.id !== round.host) return i.reply(ephemeral('Only the person who opened the table can roll early.'));
+      await i.deferUpdate();
+      return finish(round);
+    }
+  }
+
+  return {
+    async handle(i) {
+      if (!i.inGuild()) return;
+      if (i.isChatInputCommand()) return onCommand(i);
+      if (i.isButton()) return onButton(i);
+    },
+    // Cancels open tables and returns the coins.
+    shutdown() {
+      for (const round of rounds.values()) clearTimeout(round.timer);
+      rounds.clear();
+      store.refundAll();
+    },
+  };
+}
