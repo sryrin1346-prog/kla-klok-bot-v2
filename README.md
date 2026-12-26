@@ -2,7 +2,7 @@
 
 The Cambodian three-dice game, played with free coins.
 
-Commands: `/klaklok` (open a table), `/balance`, `/daily`, `/leaderboard`, `/rules`.
+Commands: `/klaklok` (open a table), `/balance`, `/daily`, `/leaderboard`, `/rules`, and `/addmoney` (server admins only).
 
 ## Setup
 1. Create an application at https://discord.com/developers/applications, open **Bot**, and copy the token.

@@ -51,6 +51,13 @@ export function openStore(path) {
   return {
     balance: (guild, user) => player(guild, user).balance,
 
+    addCoins: (guild, user, amount) =>
+      tx(() => {
+        player(guild, user);
+        credit(guild, user, amount);
+        return player(guild, user).balance;
+      }),
+
     // Takes the coins immediately. Returns false if the player can't afford it.
     placeBet: (round, guild, user, symbol, amount) =>
       tx(() => {

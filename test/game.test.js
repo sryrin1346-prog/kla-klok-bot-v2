@@ -11,7 +11,7 @@ test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['fish', 'fish', 'crab']), 30);
   assert.equal(payout('fish', 10, ['fish', 'fish', 'fish']), 40);
   assert.equal(rollDice().length, 3);
-  assert.equal(commands.length, 5);
+  assert.equal(commands.length, 6);
 });
 
 function fake(user, extra) {
@@ -81,6 +81,24 @@ test('uploads symbol pictures once and puts them on the buttons', async () => {
   await bot.handle(open);
   assert.match(open.sent[0].components[0].components[0].emoji.name, /^kk_tiger_/);
   bot.shutdown();
+});
+
+test('only admins can add coins', async () => {
+  const store = openStore(':memory:');
+  const bot = createBot(store);
+  const add = async (admin) => {
+    const i = fake('a', {
+      commandName: 'addmoney',
+      memberPermissions: { has: () => admin },
+      options: { getUser: () => ({ id: 'p' }), getInteger: () => 250 },
+    });
+    await bot.handle(i);
+    return i.sent[0].content;
+  };
+  assert.match(await add(false), /Only server admins/);
+  assert.equal(store.balance('g', 'p'), 1000);
+  assert.match(await add(true), /1250/);
+  assert.equal(store.balance('g', 'p'), 1250);
 });
 
 test('rejects overdraft, refunds on clear and shutdown, daily once a day', async () => {

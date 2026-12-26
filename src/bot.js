@@ -1,12 +1,13 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
-  InteractionContextType, MessageFlags, SlashCommandBuilder,
+  InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
 } from 'discord.js';
 import { SYMBOLS, rollDice } from './game.js';
 import { diceImage } from './images.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const CHIPS = [10, 50, 100, 500];
+const MAX_GRANT = 1_000_000;
 
 export const commands = [
   ['klaklok', 'Open a Kla Klok table in this channel'],
@@ -17,6 +18,16 @@ export const commands = [
 ].map(([name, description]) =>
   new SlashCommandBuilder().setName(name).setDescription(description)
     .setContexts(InteractionContextType.Guild).toJSON(),
+);
+
+commands.push(
+  new SlashCommandBuilder().setName('addmoney').setDescription('Admin only: give coins to a player')
+    .setContexts(InteractionContextType.Guild)
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
+    .addIntegerOption((o) => o.setName('amount').setDescription('How many coins')
+      .setMinValue(1).setMaxValue(MAX_GRANT).setRequired(true))
+    .toJSON(),
 );
 
 const button = (id, text, style = ButtonStyle.Secondary) =>
@@ -118,6 +129,20 @@ export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = r
         return i.reply(ephemeral(r.claimed
           ? `You claimed ${DAILY_AMOUNT} coins. Balance: **${r.balance}**.`
           : `Already claimed. Come back <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+      }
+      case 'addmoney': {
+        // Discord hides the command from non-admins, but server settings can override that.
+        if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+          return i.reply(ephemeral('Only server admins can add coins.'));
+        }
+        const player = i.options.getUser('player', true);
+        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
+        const amount = i.options.getInteger('amount', true);
+        const balance = store.addCoins(guild, player.id, amount);
+        return i.reply({
+          content: `<@${user.id}> gave <@${player.id}> **${amount}** coins. Balance: **${balance}**.`,
+          allowedMentions: { parse: [] },
+        });
       }
       case 'leaderboard': {
         const lines = store.leaderboard(guild).map((p, n) => `${n + 1}. <@${p.user}>: ${p.balance}`);
