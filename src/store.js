@@ -22,6 +22,12 @@ export function openStore(path) {
     );
   `);
 
+  // Added after the first release: existing databases get the columns here.
+  const columns = db.prepare('PRAGMA table_info(players)').all().map((c) => c.name);
+  for (const column of ['won', 'lost']) {
+    if (!columns.includes(column)) db.exec(`ALTER TABLE players ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+  }
+
   const tx = (fn) => {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -58,6 +64,11 @@ export function openStore(path) {
         return player(guild, user).balance;
       }),
 
+    totals: (guild, user) => {
+      player(guild, user);
+      return db.prepare('SELECT balance, won, lost FROM players WHERE guild = ? AND user = ?').get(guild, user);
+    },
+
     // Takes the coins immediately. Returns false if the player can't afford it.
     placeBet: (round, guild, user, symbol, amount) =>
       tx(() => {
@@ -85,6 +96,10 @@ export function openStore(path) {
         }
         return [...results.values()].map((r) => {
           credit(r.guild, r.user, r.returned);
+          // Totals count each round's overall result, the same figure the roll shows.
+          const net = r.returned - r.staked;
+          db.prepare('UPDATE players SET won = won + ?, lost = lost + ? WHERE guild = ? AND user = ?')
+            .run(Math.max(net, 0), Math.max(-net, 0), r.guild, r.user);
           return { ...r, net: r.returned - r.staked, balance: player(r.guild, r.user).balance };
         });
       }),

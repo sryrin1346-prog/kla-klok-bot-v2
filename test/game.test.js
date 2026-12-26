@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { payout, rollDice } from '../src/game.js';
 import { openStore } from '../src/store.js';
 import { createBot, commands } from '../src/bot.js';
@@ -65,6 +69,7 @@ test('a full round: bet, roll, pay out', async () => {
 
   assert.equal(store.balance('g', 'a'), 1100); // tiger x2: +200, fish: -100
   assert.equal(store.balance('g', 'b'), 1010);
+  assert.deepEqual({ ...store.totals('g', 'a') }, { balance: 1100, won: 100, lost: 0 });
   assert.equal(open.sent.at(-2).files[0].name, 'spin.gif');
   const result = JSON.stringify(open.sent.at(-1).components);
   assert.match(result, /<@a> won \*\*100\*\* coins/);
@@ -139,7 +144,9 @@ test('k text commands', async () => {
   };
   assert.equal(await say('kbalance please'), undefined);
   assert.equal(await say('kbal is a nice word'), undefined);
-  assert.match(await say('KBAL'), /1000/);
+  assert.match(await say('KBAL'), /1,000.*Won.*Lost/);
+  assert.match(await say('kdaily'), /500\*\* coins are yours/);
+  assert.match(await say('kdaily'), /Come back/);
   assert.match(await say('khelp'), /attachment:\/\/help\.png/);
   assert.match(await say('ktop'), /attachment:\/\/top\.png/);
   assert.match(await say('kadd <@42> 500'), /Only server admins/);
@@ -150,7 +157,7 @@ test('k text commands', async () => {
   assert.match(await say('kjak #100'), /each of your taps bets \*\*100\*\*/);
   const tap = fake('host', { customId: 'kk:m1:bet:tiger' });
   await bot.handle(tap);
-  assert.equal(store.balance('g', 'host'), 900); // bet straight away, no pop-up
+  assert.equal(store.balance('g', 'host'), 1400); // bet straight away, no pop-up
   const other = fake('a', { customId: 'kk:m1:bet:tiger' });
   await bot.handle(other);
   assert.equal(other.sent[0].custom_id, 'kk:m1:bet:tiger'); // others still type an amount
@@ -163,6 +170,20 @@ test('leaderboard picture draws names the fonts can show', async () => {
   assert.equal(plainName('🔥🔥'), 'Player');
   const png = await leaderboardImage([{ name: '<a&b>', balance: 5 }]);
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
+});
+
+test('an existing database gains the win and loss totals', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'kk-')), 'old.db');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE players (guild TEXT NOT NULL, user TEXT NOT NULL, balance INTEGER NOT NULL,
+    last_daily INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (guild, user));
+    INSERT INTO players (guild, user, balance) VALUES ('g', 'u', 777);`);
+  old.close();
+  const store = openStore(path);
+  assert.deepEqual({ ...store.totals('g', 'u') }, { balance: 777, won: 0, lost: 0 });
+  store.placeBet('r', 'g', 'u', 'fish', 77);
+  store.settle('r', ['crab', 'crab', 'crab']);
+  assert.deepEqual({ ...store.totals('g', 'u') }, { balance: 700, won: 0, lost: 77 });
 });
 
 test('rejects overdraft, refunds on clear and shutdown, daily once a day', async () => {

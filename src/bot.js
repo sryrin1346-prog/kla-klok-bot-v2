@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, InteractionContextType, LabelBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, InteractionContextType, LabelBuilder,
   MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,20 @@ commands.push(
 const button = (id, text, style = ButtonStyle.Secondary) =>
   new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
+
+const coins = (n) => n.toLocaleString('en-US');
+const QUOTES = [
+  'Every sunrise deals a fresh hand. Play it with courage.',
+  'The tiger does not rush. Patience wins more than luck.',
+  'A small seed grows a great gourd. Start where you are.',
+  'The rooster crows again no matter how dark the night was.',
+  'Even against the current, the fish keeps swimming. So can you.',
+  'Fortune visits those who keep showing up.',
+  'Yesterday\'s roll is gone. Today is yours.',
+];
+const inspire = () => QUOTES[Math.floor(Math.random() * QUOTES.length)];
+// A private reply holding one classic embed.
+const privateEmbed = (embed) => ({ embeds: [embed], flags: MessageFlags.Ephemeral });
 
 // A card is Discord's "container": it looks like an embed but can hold buttons and pictures.
 const card = () => new ContainerBuilder().setAccentColor(0xe0a526);
@@ -162,13 +176,26 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
         round.timer = setTimeout(() => finish(round), bettingMs);
         return;
       }
-      case 'balance':
-        return i.reply(ephemeral(`You have **${store.balance(guild, user.id)}** coins.`));
+      case 'balance': {
+        const { balance, won, lost } = store.totals(guild, user.id);
+        const net = won - lost;
+        return i.reply(privateEmbed(new EmbedBuilder()
+          .setTitle('💰 Your balance')
+          .setColor(net < 0 ? 0xd9443a : 0xe0a526)
+          .setDescription(`<@${user.id}>, you have **${coins(balance)}** coins.`)
+          .addFields(
+            { name: '📈 Won', value: `+${coins(won)}`, inline: true },
+            { name: '📉 Lost', value: `-${coins(lost)}`, inline: true },
+            { name: 'Overall', value: `${net > 0 ? '+' : ''}${coins(net)}`, inline: true },
+          )));
+      }
       case 'daily': {
         const r = store.daily(guild, user.id);
-        return i.reply(ephemeral(r.claimed
-          ? `You claimed ${DAILY_AMOUNT} coins. Balance: **${r.balance}**.`
-          : `Already claimed. Come back <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        const embed = new EmbedBuilder().setColor(r.claimed ? 0x3ba55d : 0xe0a526);
+        embed.setDescription(r.claimed
+          ? `*“${inspire()}”*\n\n<@${user.id}>, **+${coins(DAILY_AMOUNT)}** coins are yours.\nBalance: **${coins(r.balance)}**`
+          : `*“Good things come to those who wait.”*\n\nYou already claimed today. Come back <t:${Math.ceil(r.nextAt / 1000)}:R>.`);
+        return i.reply(privateEmbed(embed.setTitle(r.claimed ? '🌅 A new day, a new chance' : '⏳ Your next reward is on its way')));
       }
       case 'addmoney': {
         // Discord hides the command from non-admins, but server settings can override that.
