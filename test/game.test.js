@@ -4,6 +4,7 @@ import { payout, rollDice } from '../src/game.js';
 import { openStore } from '../src/store.js';
 import { createBot, commands } from '../src/bot.js';
 import { uploadEmojis } from '../src/images.js';
+import { leaderboardImage, plainName } from '../src/leaderboard.js';
 
 test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['crab', 'crab', 'crab']), 0);
@@ -140,6 +141,7 @@ test('k text commands', async () => {
   assert.equal(await say('kbal is a nice word'), undefined);
   assert.match(await say('KBAL'), /1000/);
   assert.match(await say('khelp'), /attachment:\/\/help\.png/);
+  assert.match(await say('ktop'), /attachment:\/\/top\.png/);
   assert.match(await say('kadd <@42> 500'), /Only server admins/);
   assert.match(await say('kadd <@42> 500', { admin: true }), /1500/);
   assert.match(await say('kadd 500', { admin: true }), /Use `kadd/);
@@ -153,6 +155,14 @@ test('k text commands', async () => {
   await bot.handle(other);
   assert.equal(other.sent[0].custom_id, 'kk:m1:bet:tiger'); // others still type an amount
   bot.shutdown();
+});
+
+test('leaderboard picture draws names the fonts can show', async () => {
+  assert.equal(plainName('ᵀ³ᶻᶻʸ 🪐'), 'T3zzy');
+  assert.equal(plainName('សុខា'), 'សុខា');
+  assert.equal(plainName('🔥🔥'), 'Player');
+  const png = await leaderboardImage([{ name: '<a&b>', balance: 5 }]);
+  assert.equal(png.subarray(1, 4).toString(), 'PNG');
 });
 
 test('rejects overdraft, refunds on clear and shutdown, daily once a day', async () => {

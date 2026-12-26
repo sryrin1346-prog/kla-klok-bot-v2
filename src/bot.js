@@ -5,6 +5,7 @@ import {
 import { fileURLToPath } from 'node:url';
 import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
+import { leaderboardImage } from './leaderboard.js';
 import { parsePrefix } from './prefix.js';
 import { DAILY_AMOUNT } from './store.js';
 
@@ -184,8 +185,18 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
         });
       }
       case 'leaderboard': {
-        const lines = store.leaderboard(guild).map((p, n) => `${n + 1}. <@${p.user}>: ${p.balance}`);
-        return i.reply({ content: lines.join('\n') || 'No players yet.', allowedMentions: { parse: [] } });
+        const top = store.leaderboard(guild);
+        if (!top.length) return i.reply({ content: 'No players yet.' });
+        // Looking up names can take longer than the 3 seconds Discord allows for a first answer.
+        await i.deferReply?.();
+        const players = await Promise.all(top.map(async ({ user: id, balance }) => {
+          const member = await i.guild?.members.fetch(id).catch(() => null);
+          return { name: member?.displayName ?? 'Left the server', balance };
+        }));
+        return i.editReply(cards(
+          [card().addMediaGalleryComponents(picture('top.png'))],
+          [{ attachment: await leaderboardImage(players), name: 'top.png' }],
+        ));
       }
       case 'help':
         return i.reply(cards(
@@ -227,24 +238,27 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
   // Makes a `k...` message look like a slash command, so both run the same code.
   function fromMessage(message, { name, player, amount }) {
     let sent;
+    const reply = async ({ flags = 0, ...payload }) => {
+      sent = await message.reply({
+        ...payload,
+        flags: flags & ~MessageFlags.Ephemeral,
+        allowedMentions: { parse: [], repliedUser: false },
+      });
+    };
     return {
       commandName: name,
       stake: name === 'klaklok' ? amount : undefined,
       id: message.id,
       guildId: message.guildId,
+      guild: message.guild,
       channelId: message.channelId,
       user: message.author,
       memberPermissions: message.member?.permissions,
       options: { getUser: () => message.mentions.users.get(player), getInteger: () => amount },
       // Text messages can't be private, so "only you" replies are sent as normal replies.
-      reply: async ({ flags = 0, ...payload }) => {
-        sent = await message.reply({
-          ...payload,
-          flags: flags & ~MessageFlags.Ephemeral,
-          allowedMentions: { parse: [], repliedUser: false },
-        });
-      },
-      editReply: (payload) => sent.edit(payload),
+      reply,
+      // There is nothing to defer for a text message: the first edit is the reply.
+      editReply: (payload) => (sent ? sent.edit(payload) : reply(payload)),
     };
   }
 
