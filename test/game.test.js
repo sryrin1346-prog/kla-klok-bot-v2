@@ -19,10 +19,11 @@ function fake(user, extra) {
   const send = async (m) => void sent.push(JSON.parse(JSON.stringify(m)));
   return {
     sent, id: 'r1', guildId: 'g', channelId: 'c', user: { id: user },
-    reply: send, update: send, editReply: send, deferUpdate: async () => {},
+    reply: send, update: send, editReply: send, showModal: send, deferUpdate: async () => {},
+    isModalSubmit: () => false,
     inGuild: () => true,
     isChatInputCommand: () => !!extra.commandName,
-    isButton: () => !!extra.customId,
+    isButton: () => !!extra.customId && !extra.fields,
     ...extra,
   };
 }
@@ -32,17 +33,31 @@ test('a full round: bet, roll, pay out', async () => {
   const bot = createBot(store, { spinMs: 0, roll: () => ['tiger', 'tiger', 'crab'] });
   const open = fake('host', { commandName: 'klaklok' });
   await bot.handle(open);
-  assert.equal(open.sent[0].components.length, 4);
+  // One card, with the three button rows inside it.
+  assert.equal(open.sent[0].components.length, 1);
+  assert.equal(open.sent[0].components[0].components.filter((c) => c.type === 1).length, 3);
 
   const press = async (user, action) => {
     const i = fake(user, { customId: `kk:r1:${action}` });
     await bot.handle(i);
     return i.sent[0];
   };
-  await press('a', 'chip:100');
-  await press('a', 'bet:tiger');
-  await press('a', 'bet:fish');
-  await press('b', 'bet:crab');
+  const bet = async (user, symbol, amount) => {
+    assert.equal((await press(user, `bet:${symbol}`)).custom_id, `kk:r1:bet:${symbol}`);
+    const i = fake(user, {
+      customId: `kk:r1:bet:${symbol}`,
+      isModalSubmit: () => true,
+      fields: { getTextInputValue: () => amount },
+    });
+    await bot.handle(i);
+    return i.sent[0];
+  };
+  assert.match((await bet('a', 'tiger', 'lots')).content, /whole number/);
+  assert.match((await bet('a', 'tiger', '-5')).content, /whole number/);
+  assert.match((await bet('a', 'tiger', '5000')).content, /Not enough/);
+  await bet('a', 'tiger', '100');
+  await bet('a', 'fish', ' 100 ');
+  await bet('b', 'crab', '10');
   assert.equal(store.balance('g', 'a'), 800);
   assert.match((await press('a', 'roll')).content, /Only the person/);
   await press('host', 'roll');
@@ -50,9 +65,10 @@ test('a full round: bet, roll, pay out', async () => {
   assert.equal(store.balance('g', 'a'), 1100); // tiger x2: +200, fish: -100
   assert.equal(store.balance('g', 'b'), 1010);
   assert.equal(open.sent.at(-2).files[0].name, 'spin.gif');
-  assert.match(open.sent.at(-1).embeds[1].description, /<@a> won \*\*100\*\* coins/);
-  assert.match(open.sent.at(-1).embeds[1].description, /<@b> won \*\*10\*\* coins/);
-  assert.equal(open.sent.at(-1).embeds[0].image.url, 'attachment://dice.png');
+  const result = JSON.stringify(open.sent.at(-1).components);
+  assert.match(result, /<@a> won \*\*100\*\* coins/);
+  assert.match(result, /<@b> won \*\*10\*\* coins/);
+  assert.match(result, /attachment:\/\/dice\.png/);
   assert.equal(open.sent.at(-1).files[0].name, 'dice.png');
   assert.match((await press('a', 'bet:tiger')).content, /closed/);
 });
@@ -81,7 +97,7 @@ test('uploads symbol pictures once and puts them on the buttons', async () => {
   const open = fake('host', { commandName: 'klaklok' });
   const bot = createBot(openStore(':memory:'), { icons });
   await bot.handle(open);
-  assert.match(open.sent[0].components[0].components[0].emoji.name, /^kk_tiger_/);
+  assert.match(open.sent[0].components[0].components.find((c) => c.type === 1).components[0].emoji.name, /^kk_tiger_/);
   bot.shutdown();
 });
 

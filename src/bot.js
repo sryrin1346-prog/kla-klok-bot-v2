@@ -1,12 +1,11 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder,
-  InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, InteractionContextType, LabelBuilder,
+  MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { DAILY_AMOUNT } from './store.js';
 
-const CHIPS = [10, 50, 100, 500];
 const MAX_GRANT = 1_000_000;
 
 export const commands = [
@@ -34,6 +33,15 @@ const button = (id, text, style = ButtonStyle.Secondary) =>
   new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 
+// A card is Discord's "container": it looks like an embed but can hold buttons and pictures.
+const card = () => new ContainerBuilder().setAccentColor(0xe0a526);
+const text = (content) => (t) => t.setContent(content);
+const picture = (name) => (gallery) => gallery.addItems((item) => item.setURL(`attachment://${name}`));
+// Mentions inside cards would ping people, so they are switched off.
+const cards = (containers, files = []) => ({
+  components: containers, files, flags: MessageFlags.IsComponentsV2, allowedMentions: { parse: [] },
+});
+
 function fit(lines, max = 3500) {
   let out = '';
   for (const [i, line] of lines.entries()) {
@@ -45,10 +53,8 @@ function fit(lines, max = 3500) {
 
 export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {} } = {}) {
   const rounds = new Map(); // channelId -> open round
-  const chips = new Map(); // guild:user -> selected chip
   // Uploaded picture if there is one, otherwise the plain emoji.
   const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
-  const chipOf = (i) => chips.get(`${i.guildId}:${i.user.id}`) ?? CHIPS[0];
 
   function table(round) {
     const byUser = new Map();
@@ -56,28 +62,40 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       byUser.set(b.user, [...(byUser.get(b.user) ?? []), `${icon(b.symbol)} ${b.amount}`]);
     }
     const lines = [...byUser].map(([user, bets]) => `<@${user}>: ${bets.join('  ')}`);
-    const embed = new EmbedBuilder()
-      .setTitle('Kla Klok ខ្លាឃ្លោក')
-      .setColor(0xe0a526)
-      .setDescription(
-        `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
-        (fit(lines) || '*No bets yet.*'),
-      )
-      .setFooter({ text: 'Pick a chip (default 10), then tap symbols. Each tap bets one chip.' });
-
     const id = (...parts) => ['kk', round.id, ...parts].join(':');
     const keys = Object.keys(SYMBOLS);
     const row = (...items) => new ActionRowBuilder().addComponents(items);
     const symbolRow = (slice) => row(...slice.map((k) => button(id('bet', k), SYMBOLS[k].name, ButtonStyle.Primary).setEmoji(icon(k))));
-    return {
-      embeds: [embed],
-      components: [
+    const container = card()
+      .addTextDisplayComponents(text(
+        '### Kla Klok ខ្លាឃ្លោក\n' +
+        `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
+        (fit(lines) || '*No bets yet.*'),
+      ))
+      .addSeparatorComponents((s) => s)
+      .addActionRowComponents(
         symbolRow(keys.slice(0, 3)),
         symbolRow(keys.slice(3)),
-        row(...CHIPS.map((c) => button(id('chip', c), `Chip ${c}`))),
         row(button(id('clear'), 'Clear my bets'), button(id('roll'), 'Roll now', ButtonStyle.Success)),
-      ],
-    };
+      )
+      .addTextDisplayComponents(text('-# Tap a symbol and type how much you want to bet.'));
+    return cards([container]);
+  }
+
+  // The box that pops up after tapping a symbol.
+  function betForm(round, symbol, balance) {
+    return new ModalBuilder()
+      .setCustomId(`kk:${round.id}:bet:${symbol}`)
+      .setTitle(`Bet on ${SYMBOLS[symbol].name}`)
+      .addLabelComponents(
+        new LabelBuilder()
+          .setLabel('How much do you want to bet?')
+          .setDescription(`You have ${balance} coins.`)
+          .setTextInputComponent(
+            new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short)
+              .setPlaceholder('For example 100').setMaxLength(12).setRequired(true),
+          ),
+      );
   }
 
   async function finish(round) {
@@ -88,14 +106,13 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       // Settle before any network call, so a Discord error can't strand coins.
       const dice = roll();
       const results = store.settle(round.id, dice);
-      const show = (embeds, files = []) => round.command.editReply({ embeds, components: [], files });
-      const card = (title) => new EmbedBuilder().setTitle(title).setColor(0xe0a526);
+      const show = (containers, files) => round.command.editReply(cards(containers, files));
       const reels = async (draw, name) => ({ attachment: await draw(dice), name });
 
       // If the animation fails, the result below still goes out.
       try {
         await show(
-          [card('Spinning…').setImage('attachment://spin.gif')],
+          [card().addTextDisplayComponents(text('### Spinning…')).addMediaGalleryComponents(picture('spin.gif'))],
           [await reels(spinAnimation, 'spin.gif')],
         );
         await new Promise((r) => setTimeout(r, spinMs));
@@ -108,12 +125,13 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       const lines = results
         .sort((a, b) => b.net - a.net)
         .map((r) => `<@${r.user}> ${outcome(r.net)} (balance ${r.balance})`);
-      // A second card, so the winnings sit under the roll.
+      // The winnings sit under the roll.
       await show(
-        [
-          card(dice.map((d) => SYMBOLS[d].name).join(' · ')).setImage('attachment://dice.png'),
-          new EmbedBuilder().setColor(0xe0a526).setDescription(fit(lines) || 'Nobody bet this round.'),
-        ],
+        [card()
+          .addTextDisplayComponents(text(`### ${dice.map((d) => SYMBOLS[d].name).join(' · ')}`))
+          .addMediaGalleryComponents(picture('dice.png'))
+          .addSeparatorComponents((s) => s)
+          .addTextDisplayComponents(text(fit(lines) || 'Nobody bet this round.'))],
         [await reels(resultImage, 'dice.png')],
       );
     } catch (err) {
@@ -173,24 +191,36 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
     }
   }
 
+  const openRound = (i, roundId) => {
+    const round = rounds.get(i.channelId);
+    return round?.id === roundId ? round : undefined;
+  };
+  const closed = ephemeral('Betting is closed for that table.');
+
+  async function onBet(i) {
+    const [prefix, roundId, , symbol] = i.customId.split(':');
+    if (prefix !== 'kk') return;
+    // The table may have rolled while the player was typing.
+    const round = openRound(i, roundId);
+    if (!round) return i.reply(closed);
+    const typed = i.fields.getTextInputValue('amount').replace(/[\s,]/g, '');
+    const amount = Number(typed);
+    if (!/^\d+$/.test(typed) || amount < 1) return i.reply(ephemeral('Type a whole number of coins, like 100.'));
+    if (!store.placeBet(round.id, i.guildId, i.user.id, symbol, amount)) {
+      return i.reply(ephemeral(
+        `Not enough coins. You have ${store.balance(i.guildId, i.user.id)}. Bet less or try /daily.`,
+      ));
+    }
+    return i.update(table(round));
+  }
+
   async function onButton(i) {
     const [prefix, roundId, action, value] = i.customId.split(':');
     if (prefix !== 'kk') return;
-    const round = rounds.get(i.channelId);
-    if (!round || round.id !== roundId) return i.reply(ephemeral('Betting is closed for that table.'));
+    const round = openRound(i, roundId);
+    if (!round) return i.reply(closed);
 
-    if (action === 'chip') {
-      chips.set(`${i.guildId}:${i.user.id}`, Number(value));
-      return i.reply(ephemeral(`Your chip is now **${value}**. Balance: ${store.balance(i.guildId, i.user.id)}.`));
-    }
-    if (action === 'bet') {
-      if (!store.placeBet(round.id, i.guildId, i.user.id, value, chipOf(i))) {
-        return i.reply(ephemeral(
-          `Not enough coins for a ${chipOf(i)} chip. You have ${store.balance(i.guildId, i.user.id)}. Try a smaller chip or /daily.`,
-        ));
-      }
-      return i.update(table(round));
-    }
+    if (action === 'bet') return i.showModal(betForm(round, value, store.balance(i.guildId, i.user.id)));
     if (action === 'clear') {
       store.clearBets(round.id, i.user.id);
       return i.update(table(round));
@@ -207,6 +237,7 @@ export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000,
       if (!i.inGuild()) return;
       if (i.isChatInputCommand()) return onCommand(i);
       if (i.isButton()) return onButton(i);
+      if (i.isModalSubmit()) return onBet(i);
     },
     // Cancels open tables and returns the coins.
     shutdown() {
