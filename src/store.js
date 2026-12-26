@@ -81,6 +81,25 @@ export function openStore(path) {
         return player(user).balance;
       }),
 
+    // Moves coins between players. Returns false if the sender can't afford it.
+    transfer: (from, to, amount) =>
+      tx(() => {
+        if (player(from).balance < amount) return false;
+        player(to);
+        credit(from, -amount);
+        credit(to, amount);
+        return true;
+      }),
+
+    // Hands a giveaway's held coins to the winner, once.
+    awardPrize: (round, winner) =>
+      tx(() => {
+        const rows = db.prepare('DELETE FROM bets WHERE round = ? RETURNING *').all(round);
+        player(winner);
+        for (const row of rows) credit(winner, row.amount);
+        return rows.length > 0;
+      }),
+
     totals: (user) => {
       const { balance, won, lost } = player(user);
       return { balance, won, lost };

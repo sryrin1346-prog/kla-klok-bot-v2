@@ -16,7 +16,7 @@ test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['fish', 'fish', 'crab']), 30);
   assert.equal(payout('fish', 10, ['fish', 'fish', 'fish']), 40);
   assert.equal(rollDice().length, 3);
-  assert.equal(commands.length, 6);
+  assert.equal(commands.length, 8);
 });
 
 function fake(user, extra) {
@@ -163,6 +163,70 @@ test('per-server coins become one global balance', () => {
   const store = openStore(path); // a second start must not convert again
   assert.deepEqual(store.totals('u'), { balance: 1000, won: 0, lost: 0 });
   assert.equal(store.balance('v'), 50);
+});
+
+function chat(bot, user) {
+  const sent = [];
+  const message = {
+    reply: async (p) => { sent.push(JSON.stringify(p)); return message; },
+    edit: async (p) => { sent.push(JSON.stringify(p)); },
+  };
+  const say = async (content) => {
+    await bot.handleMessage({
+      content, id: 'm9', guildId: 'g', channelId: 'c', author: { id: user },
+      inGuild: () => true,
+      mentions: { users: new Map([['42', { id: '42' }], [user, { id: user }]]) },
+      reply: message.reply,
+    });
+  };
+  return { say, sent };
+}
+
+test('players give each other coins', async () => {
+  const store = openStore(':memory:');
+  const a = chat(createBot(store), '7');
+  await a.say('kgive <@42> 300');
+  assert.equal(store.balance('7'), 700);
+  assert.equal(store.balance('42'), 1300);
+  await a.say('kgive <@42> 5000');
+  assert.match(a.sent.at(-1), /Not enough/);
+  await a.say('kgive <@7> 10');
+  assert.match(a.sent.at(-1), /yourself/);
+  assert.equal(store.balance('7'), 700);
+});
+
+test('giveaway: the prize is held, then paid to a joiner or returned', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = openStore(':memory:');
+  const bot = createBot(store, { pick: (list) => list[0] });
+  const host = chat(bot, 'host');
+  const join = async (user) => {
+    const i = fake(user, { customId: 'kkg:give-m9' });
+    await bot.handle(i);
+    return JSON.stringify(i.sent[0]);
+  };
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  await host.say('kgiveaway 400 2');
+  assert.equal(store.balance('host'), 600);
+  assert.match(await join('host'), /your own/);
+  assert.match(await join('a'), /Joined: \*\*1/);
+  assert.match(await join('a'), /already in/);
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.equal(store.balance('a'), 1400);
+  assert.equal(store.balance('host'), 600);
+  assert.match(host.sent.at(-1), /you won \*\*400/);
+  assert.match(await join('b'), /has ended/);
+
+  await host.say('kgiveaway 100');
+  t.mock.timers.tick(5 * 60_000);
+  await flush();
+  assert.equal(store.balance('host'), 600);
+
+  await host.say('kgiveaway 100');
+  bot.shutdown(); // a restart returns the held prize
+  assert.equal(store.balance('host'), 600);
 });
 
 test('rejects overdraft, refunds on shutdown, daily once a day', async () => {

@@ -2,6 +2,7 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, InteractionContextType, LabelBuilder,
   MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
+import { randomInt } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SYMBOLS, rollDice } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
@@ -10,6 +11,8 @@ import { parsePrefix } from './prefix.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const MAX_GRANT = 1_000_000;
+const GIVEAWAY_MINUTES = 5;
+const MAX_GIVEAWAY_MINUTES = 1440;
 // Redraw with `node scripts/draw.mjs` when the commands change.
 const HELP_IMAGE = fileURLToPath(new URL('../assets/help.png', import.meta.url));
 
@@ -30,6 +33,17 @@ commands.push(
     .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
     .addIntegerOption((o) => o.setName('amount').setDescription('How many coins')
       .setMinValue(1).setMaxValue(MAX_GRANT).setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder().setName('give').setDescription('Give some of your coins to a player')
+    .setContexts(InteractionContextType.Guild)
+    .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
+    .addIntegerOption((o) => o.setName('amount').setDescription('How many coins').setMinValue(1).setRequired(true))
+    .toJSON(),
+  new SlashCommandBuilder().setName('giveaway').setDescription('Give your coins to a random player who joins')
+    .setContexts(InteractionContextType.Guild)
+    .addIntegerOption((o) => o.setName('amount').setDescription('Prize, paid from your coins').setMinValue(1).setRequired(true))
+    .addIntegerOption((o) => o.setName('minutes').setDescription(`How long people can join (default ${GIVEAWAY_MINUTES})`)
+      .setMinValue(1).setMaxValue(MAX_GIVEAWAY_MINUTES))
     .toJSON(),
 );
 
@@ -62,8 +76,10 @@ const cards = (containers, files = []) => ({
 
 export function createBot(store, {
   tableMs = 60_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {}, isOwner = () => false,
+  pick = (list) => list[randomInt(list.length)],
 } = {}) {
   const rounds = new Map(); // round id -> table waiting for its player to pick
+  const giveaways = new Map(); // id -> running giveaway
   // Uploaded picture if there is one, otherwise the plain emoji.
   const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
 
@@ -163,6 +179,75 @@ export function createBot(store, {
     }
   }
 
+  function giveawayCard(g, result) {
+    const container = card().addTextDisplayComponents(text(
+      `### 🎉 Giveaway: ${coins(g.prize)} coins\nFrom <@${g.host}>\n\n` +
+      (result ?? `Tap **Join** to enter. The winner is drawn <t:${Math.ceil(g.endsAt / 1000)}:R>.\n` +
+        `Joined: **${g.entrants.size}**`),
+    ));
+    if (!result) {
+      container.addActionRowComponents(new ActionRowBuilder().addComponents(
+        button(`kkg:${g.id}`, 'Join', ButtonStyle.Success).setEmoji('🎉'),
+      ));
+    }
+    return cards([container]);
+  }
+
+  async function startGiveaway(i) {
+    const { user, channelId } = i;
+    const prize = i.options.getInteger('amount', true);
+    const minutes = i.options.getInteger('minutes') ?? GIVEAWAY_MINUTES;
+    if (minutes > MAX_GIVEAWAY_MINUTES) return i.reply(ephemeral(`A giveaway can last up to ${MAX_GIVEAWAY_MINUTES} minutes.`));
+    if ([...giveaways.values()].some((g) => g.host === user.id && g.channelId === channelId)) {
+      return i.reply(ephemeral('You already have a giveaway running here.'));
+    }
+    const id = `give-${i.id}`;
+    // The prize is held like a bet, so a restart hands it back.
+    if (!store.placeBet(id, user.id, 'giveaway', prize)) {
+      return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(user.id))}.`));
+    }
+    const g = { id, host: user.id, channelId, prize, endsAt: Date.now() + minutes * 60_000, entrants: new Set() };
+    giveaways.set(id, g);
+    try {
+      await i.reply(giveawayCard(g));
+      // Edit through the message itself: a slash command's own reply stops being editable after 15 minutes.
+      g.message = await i.fetchReply();
+    } catch (err) {
+      giveaways.delete(id);
+      store.refundRound(id);
+      throw err;
+    }
+    g.timer = setTimeout(() => draw(g).catch(console.error), minutes * 60_000);
+  }
+
+  async function draw(g) {
+    if (!giveaways.delete(g.id)) return;
+    clearTimeout(g.timer);
+    const winner = g.entrants.size ? pick([...g.entrants]) : undefined;
+    // Pay before any network call.
+    if (winner) store.awardPrize(g.id, winner);
+    else store.refundRound(g.id);
+    const result = winner
+      ? `🏆 <@${winner}> won **${coins(g.prize)}** coins!\nJoined: **${g.entrants.size}**`
+      : 'Nobody joined, so the coins went back to the host.';
+    await g.message.edit(giveawayCard(g, result)).catch(console.error);
+    if (winner) {
+      await g.message.reply({
+        content: `🎉 <@${winner}>, you won **${coins(g.prize)}** coins from <@${g.host}>.`,
+        allowedMentions: { users: [winner] },
+      }).catch(console.error);
+    }
+  }
+
+  async function onJoin(i) {
+    const g = giveaways.get(i.customId.slice('kkg:'.length));
+    if (!g) return i.reply(ephemeral('That giveaway has ended.'));
+    if (g.host === i.user.id) return i.reply(ephemeral('You cannot join your own giveaway.'));
+    if (g.entrants.has(i.user.id)) return i.reply(ephemeral('You are already in. Good luck.'));
+    g.entrants.add(i.user.id);
+    return i.update(giveawayCard(g));
+  }
+
   async function onCommand(i) {
     const { channelId, user } = i;
     switch (i.commandName) {
@@ -214,6 +299,22 @@ export function createBot(store, {
           allowedMentions: { parse: [] },
         });
       }
+      case 'give': {
+        const player = i.options.getUser('player', true);
+        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
+        if (player.id === user.id) return i.reply(ephemeral('You cannot give coins to yourself.'));
+        const amount = i.options.getInteger('amount', true);
+        if (!store.transfer(user.id, player.id, amount)) {
+          return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(user.id))}.`));
+        }
+        return i.reply({
+          embeds: [new EmbedBuilder().setTitle('🎁 Coins sent').setColor(0x3ba55d)
+            .setDescription(`<@${user.id}> gave <@${player.id}> **${coins(amount)}** coins.`)],
+          allowedMentions: { parse: [] },
+        });
+      }
+      case 'giveaway':
+        return startGiveaway(i);
       case 'leaderboard': {
         const top = store.leaderboard();
         if (!top.length) return i.reply({ content: 'No players yet.' });
@@ -267,7 +368,7 @@ export function createBot(store, {
   }
 
   // Makes a `k...` message look like a slash command, so both run the same code.
-  function fromMessage(message, { name, player, amount }) {
+  function fromMessage(message, { name, player, amount, minutes }) {
     let sent;
     const reply = async ({ flags = 0, ...payload }) => {
       sent = await message.reply({
@@ -285,9 +386,10 @@ export function createBot(store, {
       client: message.client,
       channelId: message.channelId,
       user: message.author,
-      options: { getUser: () => message.mentions.users.get(player), getInteger: () => amount },
+      options: { getUser: () => message.mentions.users.get(player), getInteger: (option) => (option === 'minutes' ? minutes : amount) },
       // Text messages can't be private, so "only you" replies are sent as normal replies.
       reply,
+      fetchReply: async () => sent,
       // There is nothing to defer for a text message: the first edit is the reply.
       editReply: (payload) => (sent ? sent.edit(payload) : reply(payload)),
     };
@@ -299,8 +401,10 @@ export function createBot(store, {
     if (!command) return;
     const i = fromMessage(message, command);
     if (command.usage) return i.reply(ephemeral(command.usage));
-    if (command.name === 'addmoney') {
-      if (command.amount > MAX_GRANT) return i.reply(ephemeral(`You can add up to ${MAX_GRANT} coins at a time.`));
+    if (command.name === 'addmoney' && command.amount > MAX_GRANT) {
+      return i.reply(ephemeral(`You can add up to ${MAX_GRANT} coins at a time.`));
+    }
+    if (command.player) {
       if (!i.options.getUser()) return i.reply(ephemeral('I could not find that player.'));
     }
     return onCommand(i);
@@ -321,13 +425,15 @@ export function createBot(store, {
     async handle(i) {
       if (!i.inGuild()) return;
       if (i.isChatInputCommand()) return onCommand(i);
-      if (i.isButton()) return onButton(i);
+      if (i.isButton()) return i.customId.startsWith('kkg:') ? onJoin(i) : onButton(i);
       if (i.isModalSubmit()) return onBet(i);
     },
-    // Cancels open tables and returns the coins.
+    // Cancels open tables and giveaways, and returns the coins.
     shutdown() {
       for (const round of rounds.values()) clearTimeout(round.timer);
       rounds.clear();
+      for (const g of giveaways.values()) clearTimeout(g.timer);
+      giveaways.clear();
       store.refundAll();
     },
   };
