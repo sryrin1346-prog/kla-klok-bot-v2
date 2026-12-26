@@ -3,7 +3,7 @@ import {
   InteractionContextType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder,
 } from 'discord.js';
 import { SYMBOLS, rollDice } from './game.js';
-import { diceImage } from './images.js';
+import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const CHIPS = [10, 50, 100, 500];
@@ -43,7 +43,7 @@ function fit(lines, max = 3500) {
   return out;
 }
 
-export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = rollDice, icons = {} } = {}) {
+export function createBot(store, { bettingMs = 30_000, spinMs = SPIN_MS + 1_000, roll = rollDice, icons = {} } = {}) {
   const rounds = new Map(); // channelId -> open round
   const chips = new Map(); // guild:user -> selected chip
   // Uploaded picture if there is one, otherwise the plain emoji.
@@ -88,18 +88,34 @@ export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = r
       // Settle before any network call, so a Discord error can't strand coins.
       const dice = roll();
       const results = store.settle(round.id, dice);
-      const show = (embed, files = []) => round.command.editReply({ embeds: [embed], components: [], files });
-      const embed = new EmbedBuilder().setTitle('Shaking the dice…').setColor(0xe0a526);
-      await show(embed).catch(console.error);
-      await new Promise((r) => setTimeout(r, shakeMs));
+      const show = (embeds, files = []) => round.command.editReply({ embeds, components: [], files });
+      const card = (title) => new EmbedBuilder().setTitle(title).setColor(0xe0a526);
+      const reels = async (draw, name) => ({ attachment: await draw(dice), name });
+
+      // If the animation fails, the result below still goes out.
+      try {
+        await show(
+          [card('Spinning…').setImage('attachment://spin.gif')],
+          [await reels(spinAnimation, 'spin.gif')],
+        );
+        await new Promise((r) => setTimeout(r, spinMs));
+      } catch (err) {
+        console.error(err);
+      }
+
+      const outcome = (net) =>
+        net > 0 ? `won **${net}** coins` : net < 0 ? `lost **${-net}** coins` : 'broke even';
       const lines = results
         .sort((a, b) => b.net - a.net)
-        .map((r) => `<@${r.user}>: **${r.net > 0 ? '+' : ''}${r.net}** (balance ${r.balance})`);
-      embed
-        .setTitle(dice.map((d) => SYMBOLS[d].name).join(' · '))
-        .setDescription(fit(lines) || 'Nobody bet this round.')
-        .setImage('attachment://dice.png');
-      await show(embed, [{ attachment: await diceImage(dice), name: 'dice.png' }]);
+        .map((r) => `<@${r.user}> ${outcome(r.net)} (balance ${r.balance})`);
+      // A second card, so the winnings sit under the roll.
+      await show(
+        [
+          card(dice.map((d) => SYMBOLS[d].name).join(' · ')).setImage('attachment://dice.png'),
+          new EmbedBuilder().setColor(0xe0a526).setDescription(fit(lines) || 'Nobody bet this round.'),
+        ],
+        [await reels(resultImage, 'dice.png')],
+      );
     } catch (err) {
       console.error('Round failed', err);
       store.refundRound(round.id);

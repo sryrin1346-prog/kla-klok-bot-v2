@@ -29,7 +29,7 @@ function fake(user, extra) {
 
 test('a full round: bet, roll, pay out', async () => {
   const store = openStore(':memory:');
-  const bot = createBot(store, { shakeMs: 0, roll: () => ['tiger', 'tiger', 'crab'] });
+  const bot = createBot(store, { spinMs: 0, roll: () => ['tiger', 'tiger', 'crab'] });
   const open = fake('host', { commandName: 'klaklok' });
   await bot.handle(open);
   assert.equal(open.sent[0].components.length, 4);
@@ -49,7 +49,9 @@ test('a full round: bet, roll, pay out', async () => {
 
   assert.equal(store.balance('g', 'a'), 1100); // tiger x2: +200, fish: -100
   assert.equal(store.balance('g', 'b'), 1010);
-  assert.match(open.sent.at(-1).embeds[0].description, /\+100/);
+  assert.equal(open.sent.at(-2).files[0].name, 'spin.gif');
+  assert.match(open.sent.at(-1).embeds[1].description, /<@a> won \*\*100\*\* coins/);
+  assert.match(open.sent.at(-1).embeds[1].description, /<@b> won \*\*10\*\* coins/);
   assert.equal(open.sent.at(-1).embeds[0].image.url, 'attachment://dice.png');
   assert.equal(open.sent.at(-1).files[0].name, 'dice.png');
   assert.match((await press('a', 'bet:tiger')).content, /closed/);
