@@ -3,6 +3,7 @@ import {
   InteractionContextType, MessageFlags, SlashCommandBuilder,
 } from 'discord.js';
 import { SYMBOLS, rollDice } from './game.js';
+import { diceImage } from './images.js';
 import { DAILY_AMOUNT } from './store.js';
 
 const CHIPS = [10, 50, 100, 500];
@@ -18,7 +19,6 @@ export const commands = [
     .setContexts(InteractionContextType.Guild).toJSON(),
 );
 
-const label = (key) => `${SYMBOLS[key].emoji} ${SYMBOLS[key].name}`;
 const button = (id, text, style = ButtonStyle.Secondary) =>
   new ButtonBuilder().setCustomId(id).setLabel(text).setStyle(style);
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
@@ -32,19 +32,21 @@ function fit(lines, max = 3500) {
   return out;
 }
 
-export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = rollDice } = {}) {
+export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = rollDice, icons = {} } = {}) {
   const rounds = new Map(); // channelId -> open round
   const chips = new Map(); // guild:user -> selected chip
+  // Uploaded picture if there is one, otherwise the plain emoji.
+  const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
   const chipOf = (i) => chips.get(`${i.guildId}:${i.user.id}`) ?? CHIPS[0];
 
   function table(round) {
     const byUser = new Map();
     for (const b of store.bets(round.id)) {
-      byUser.set(b.user, [...(byUser.get(b.user) ?? []), `${SYMBOLS[b.symbol].emoji} ${b.amount}`]);
+      byUser.set(b.user, [...(byUser.get(b.user) ?? []), `${icon(b.symbol)} ${b.amount}`]);
     }
     const lines = [...byUser].map(([user, bets]) => `<@${user}>: ${bets.join('  ')}`);
     const embed = new EmbedBuilder()
-      .setTitle('🎲 Kla Klok ខ្លាឃ្លោក')
+      .setTitle('Kla Klok ខ្លាឃ្លោក')
       .setColor(0xe0a526)
       .setDescription(
         `Place your bets. Dice roll <t:${Math.ceil(round.endsAt / 1000)}:R>.\n\n` +
@@ -55,7 +57,7 @@ export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = r
     const id = (...parts) => ['kk', round.id, ...parts].join(':');
     const keys = Object.keys(SYMBOLS);
     const row = (...items) => new ActionRowBuilder().addComponents(items);
-    const symbolRow = (slice) => row(...slice.map((k) => button(id('bet', k), label(k), ButtonStyle.Primary)));
+    const symbolRow = (slice) => row(...slice.map((k) => button(id('bet', k), SYMBOLS[k].name, ButtonStyle.Primary).setEmoji(icon(k))));
     return {
       embeds: [embed],
       components: [
@@ -75,18 +77,18 @@ export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = r
       // Settle before any network call, so a Discord error can't strand coins.
       const dice = roll();
       const results = store.settle(round.id, dice);
-      const show = (embed) => round.command.editReply({ embeds: [embed], components: [] });
-      const embed = new EmbedBuilder().setTitle('🎲 Shaking the dice…').setColor(0xe0a526);
+      const show = (embed, files = []) => round.command.editReply({ embeds: [embed], components: [], files });
+      const embed = new EmbedBuilder().setTitle('Shaking the dice…').setColor(0xe0a526);
       await show(embed).catch(console.error);
       await new Promise((r) => setTimeout(r, shakeMs));
       const lines = results
         .sort((a, b) => b.net - a.net)
         .map((r) => `<@${r.user}>: **${r.net > 0 ? '+' : ''}${r.net}** (balance ${r.balance})`);
-      await show(
-        embed
-          .setTitle(dice.map((d) => SYMBOLS[d].emoji).join('  '))
-          .setDescription(`**${dice.map((d) => SYMBOLS[d].name).join(' · ')}**\n\n${fit(lines) || 'Nobody bet this round.'}`),
-      );
+      embed
+        .setTitle(dice.map((d) => SYMBOLS[d].name).join(' · '))
+        .setDescription(fit(lines) || 'Nobody bet this round.')
+        .setImage('attachment://dice.png');
+      await show(embed, [{ attachment: await diceImage(dice), name: 'dice.png' }]);
     } catch (err) {
       console.error('Round failed', err);
       store.refundRound(round.id);
@@ -123,7 +125,7 @@ export function createBot(store, { bettingMs = 30_000, shakeMs = 2_000, roll = r
       }
       case 'rules':
         return i.reply(ephemeral(
-          `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map(label).join(', ')}.\n` +
+          `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +
           'Bet on any symbols. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
           'If it does not show, you lose that bet. Coins are for fun only and have no money value.',
         ));

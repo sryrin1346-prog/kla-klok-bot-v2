@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { payout, rollDice } from '../src/game.js';
 import { openStore } from '../src/store.js';
 import { createBot, commands } from '../src/bot.js';
+import { uploadEmojis } from '../src/images.js';
 
 test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['crab', 'crab', 'crab']), 0);
@@ -49,7 +50,37 @@ test('a full round: bet, roll, pay out', async () => {
   assert.equal(store.balance('g', 'a'), 1100); // tiger x2: +200, fish: -100
   assert.equal(store.balance('g', 'b'), 1010);
   assert.match(open.sent.at(-1).embeds[0].description, /\+100/);
+  assert.equal(open.sent.at(-1).embeds[0].image.url, 'attachment://dice.png');
+  assert.equal(open.sent.at(-1).files[0].name, 'dice.png');
   assert.match((await press('a', 'bet:tiger')).content, /closed/);
+});
+
+test('uploads symbol pictures once and puts them on the buttons', async () => {
+  const uploaded = new Map();
+  const application = {
+    emojis: {
+      fetch: async () => uploaded,
+      create: async ({ name }) => {
+        const id = String(100000000000000000n + BigInt(uploaded.size));
+        const emoji = { id, name, toString: () => `<:${name}:${id}>` };
+        uploaded.set(id, emoji);
+        return emoji;
+      },
+      delete: async (id) => uploaded.delete(id),
+    },
+  };
+  uploaded.find = (fn) => [...uploaded.values()].find(fn);
+  uploaded.set('1', { id: '1', name: 'kk_fish_00000000' });
+  const icons = {};
+  await uploadEmojis(application, icons);
+  await uploadEmojis(application, icons);
+  assert.equal(uploaded.size, 6); // the stale fish picture is gone, nothing uploaded twice
+
+  const open = fake('host', { commandName: 'klaklok' });
+  const bot = createBot(openStore(':memory:'), { icons });
+  await bot.handle(open);
+  assert.match(open.sent[0].components[0].components[0].emoji.name, /^kk_tiger_/);
+  bot.shutdown();
 });
 
 test('rejects overdraft, refunds on clear and shutdown, daily once a day', async () => {
