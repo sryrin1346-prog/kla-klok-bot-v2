@@ -86,6 +86,15 @@ test('a table with no bets just closes, and the default timer is 15 seconds', as
   assert.match(JSON.stringify(open.sent.at(-1)), /គ្មានអ្នកចាក់/);
 });
 
+test('the bot owner can reset everyone', async () => {
+  const store = openStore(':memory:');
+  const bot = createBot(store, { isOwner: (id) => id === 'boss' });
+  store.addCoins('rich', 5000);
+  await bot.handle(fake('boss', { commandName: 'resetmoney', id: 'x2' }));
+  await bot.handle(fake('boss', { customId: 'kkr:x2' }));
+  assert.equal(store.balance('rich'), 1000);
+});
+
 test('only _hty3 and 15.vna can reset everyone, after confirming', async () => {
   const store = openStore(':memory:');
   const bot = createBot(store);
@@ -141,9 +150,9 @@ test('uploads symbol pictures once and puts them on the buttons', async () => {
   bot.shutdown();
 });
 
-test('only _hty3 and 15.vna can add coins', async () => {
+test('only the bot owner, _hty3 and 15.vna can add coins', async () => {
   const store = openStore(':memory:');
-  const bot = createBot(store);
+  const bot = createBot(store, { isOwner: (id) => id === 'boss' });
   const add = async (user, amount = 250) => {
     const i = fake(user, {
       commandName: 'addmoney',
@@ -158,7 +167,7 @@ test('only _hty3 and 15.vna can add coins', async () => {
   assert.match(await add('_hty3'), /1,250/);
   assert.match(await add('15.vna'), /1,500/);
   assert.match(await add('_hty3', Number.MAX_SAFE_INTEGER), /ច្រើនបំផុត/);
-  assert.equal(store.balance('p'), 1500);
+  assert.match(await add('boss'), /1,750/);
 });
 
 test('k text commands', async () => {
