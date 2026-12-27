@@ -17,11 +17,11 @@ export const BLESSED_STEAL_PERCENT = 60;
 export const STEAL_MINIMUM = 100; // both sides need this much in their wallet
 // Out of 100 casts. Coins are drawn between min and max.
 const CATCHES = [
-  { chance: 15, name: '🥾 an old boot', min: 0, max: 0 },
-  { chance: 50, name: '🐟 a small fish', min: 20, max: 60 },
-  { chance: 25, name: '🐠 a big fish', min: 80, max: 150 },
-  { chance: 9, name: '🐡 a rare fish', min: 200, max: 400 },
-  { chance: 1, name: '💎 a sunken treasure', min: 2000, max: 2000 },
+  { chance: 15, name: '🥾 ស្បែកជើងចាស់', min: 0, max: 0 },
+  { chance: 50, name: '🐟 ត្រីតូច', min: 20, max: 60 },
+  { chance: 25, name: '🐠 ត្រីធំ', min: 80, max: 150 },
+  { chance: 9, name: '🐡 ត្រីកម្រ', min: 200, max: 400 },
+  { chance: 1, name: '💎 កំណប់ក្រោមទឹក', min: 2000, max: 2000 },
 ];
 
 export function openStore(path) {
@@ -151,7 +151,8 @@ export function openStore(path) {
       tx(() => {
         if (player(user).balance < amount) return false;
         credit(user, -amount);
-        db.prepare('INSERT INTO bets (round, user, symbol, amount) VALUES (?, ?, ?, ?)').run(round, user, symbol, amount);
+        db.prepare('INSERT INTO bets (round, user, symbol, amount) VALUES (?, ?, ?, ?) ' +
+          'ON CONFLICT (round, user, symbol) DO UPDATE SET amount = amount + excluded.amount').run(round, user, symbol, amount);
         return true;
       }),
 
@@ -167,6 +168,13 @@ export function openStore(path) {
             .run(Math.max(net, 0), Math.max(-net, 0), b.user);
           return { user: b.user, symbol: b.symbol, staked: b.amount, returned, net, balance: player(b.user).balance };
         });
+      }),
+
+    // Puts every player back to the starting coins. Open bets are dropped, not refunded.
+    reset: () =>
+      tx(() => {
+        db.exec('DELETE FROM bets');
+        return db.prepare('UPDATE players SET balance = ?, bank = 0, won = 0, lost = 0').run(START_BALANCE).changes;
       }),
 
     refundRound: (round) => refund('WHERE round = ?', round),

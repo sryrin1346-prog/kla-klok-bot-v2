@@ -1,5 +1,7 @@
 // Redraws assets/*.png. Run: node scripts/draw.mjs
 import sharp from 'sharp';
+import { SYMBOLS } from '../src/game.js';
+import { text } from '../src/leaderboard.js';
 
 const INK = '#2b1b12';
 const eye = (x, y, r = 4) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${INK}" stroke="none"/>`;
@@ -57,35 +59,54 @@ for (const [name, shapes] of Object.entries(art)) {
   await sharp(Buffer.from(svg)).png({ palette: true }).toFile(`assets/${name}.png`);
 }
 
+// The betting mat on the table: three symbols to a row, in the same order as the buttons.
+const mat = await Promise.all(Object.entries(SYMBOLS).map(async ([name, { khmer }], n) => {
+  const x = 30 + (n % 3) * 250;
+  const y = 30 + Math.floor(n / 3) * 290;
+  return [
+    { input: await sharp(`assets/${name}.png`).resize(200, 200).toBuffer(), left: x + 20, top: y + 12 },
+    await text(khmer, { size: 30, color: '#fdf0cf', x: x + 120, y: y + 244, align: 'center' }),
+  ];
+}));
+const cells = [0, 1, 2, 3, 4, 5].map((n) =>
+  `<rect x="${30 + (n % 3) * 250}" y="${30 + Math.floor(n / 3) * 290}" width="240" height="280" rx="18" fill="#7a1f16" stroke="#e0a526" stroke-width="5"/>`).join('');
+await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="630">
+  <rect width="800" height="630" rx="24" fill="${INK}"/>${cells}</svg>`))
+  .composite(mat.flat()).png({ palette: true }).toFile('assets/table.png');
+
 // The picture `khelp` sends: the six symbols and every command.
 const HELP = [
-  ['kjak  or  kjak 100', '/klaklok', 'Pick a symbol and spin (100 = your bet)'],
-  ['kbal', '/balance', 'See your coins'],
-  ['kgive @player 500', '/give', 'Give your coins to a player'],
-  ['kgiveaway 500 10', '/giveaway', 'Prize from your coins, drawn in 10 minutes'],
-  ['kdaily', '/daily', 'Claim 500 free coins every 24 hours'],
-  ['ktop', '/leaderboard', 'Richest players everywhere'],
-  ['krules', '/rules', 'How to play'],
-  ['kadd @player 500', '/addmoney', 'Give coins (administrators)'],
-  ['kdep 500', '/deposit', 'Move coins into your bank'],
-  ['kwith 500', '/withdraw', 'Take coins out of your bank'],
-  ['ksteal @player', '/steal', "Try to rob a player's wallet"],
-  ['kfish', '/fish', 'Fish for coins, once a minute'],
-  ['kbless', '/bless', 'Better fishing and stealing for 10 minutes'],
+  ['kjak  |  kjak 100', '/klaklok', 'បើកតុ គ្រប់គ្នាចាក់បានក្នុង ១៥ វិនាទី'],
+  ['kbal', '/balance', 'មើលលុយរបស់អ្នក'],
+  ['kgive @player 500', '/give', 'ចែកលុយឲ្យអ្នកលេងផ្សេង'],
+  ['kgiveaway 500 10', '/giveaway', 'ចែករង្វាន់ ចាប់ក្នុង ១០ នាទី'],
+  ['kdaily', '/daily', 'ទទួល 500 ឥតគិតថ្លៃ រៀងរាល់ ២៤ ម៉ោង'],
+  ['ktop', '/leaderboard', 'អ្នកមានជាងគេ'],
+  ['krules', '/rules', 'របៀបលេង'],
+  ['kadd @player 500', '/addmoney', 'បន្ថែមលុយ (អ្នកគ្រប់គ្រងលុយ)'],
+  ['kreset', '/resetmoney', 'កំណត់លុយគ្រប់គ្នាឡើងវិញ (អ្នកគ្រប់គ្រងលុយ)'],
+  ['kdep 500', '/deposit', 'ដាក់លុយចូលធនាគារ'],
+  ['kwith 500', '/withdraw', 'ដកលុយពីធនាគារ'],
+  ['ksteal @player', '/steal', 'សាកលួចលុយពីកាបូបគេ'],
+  ['kfish', '/fish', 'ស្ទូចត្រីរកលុយ ម្ដងក្នុងមួយនាទី'],
+  ['kbless', '/bless', 'ស្ទូច និងលួចបានល្អជាងមុន ១០ នាទី'],
 ];
-const rows = HELP.map(([text, slash, what], n) => {
-  const y = 250 + n * 92;
-  return `<rect x="24" y="${y}" width="752" height="80" rx="14" fill="#fdf0cf"/>
-    <text x="46" y="${y + 34}" font-size="28" font-weight="bold" fill="${INK}">${text}</text>
-    <text x="754" y="${y + 34}" font-size="24" text-anchor="end" fill="#8a5a10">${slash}</text>
-    <text x="46" y="${y + 65}" font-size="22" fill="${INK}">${what}</text>`;
-}).join('');
-const help = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1464" font-family="DejaVu Sans, sans-serif">
-  <rect width="800" height="1464" rx="24" fill="#2b1b12"/>
-  <text x="400" y="66" font-size="40" font-weight="bold" text-anchor="middle" fill="#e0a526">Kla Klok commands</text>
-  ${rows}
-</svg>`;
+const height = 250 + HELP.length * 92 + 16;
+const rows = HELP.map((_, n) => `<rect x="24" y="${250 + n * 92}" width="752" height="80" rx="14" fill="#fdf0cf"/>`).join('');
+const words = await Promise.all([
+  text('ពាក្យបញ្ជាខ្លាឃ្លោក', { size: 30, color: '#e0a526', x: 400, y: 58, align: 'center' }),
+  ...HELP.flatMap(([command, slash, what], n) => {
+    const y = 250 + n * 92;
+    return [
+      text(command, { size: 22, color: INK, x: 46, y: y + 24 }),
+      text(slash, { size: 18, color: '#8a5a10', x: 754, y: y + 24, align: 'right' }),
+      text(what, { size: 17, color: INK, x: 46, y: y + 58 }),
+    ];
+  }),
+]);
 const symbols = await Promise.all(Object.keys(art).map(async (name, n) => ({
   input: await sharp(`assets/${name}.png`).resize(112, 112).toBuffer(), left: 34 + n * 124, top: 108,
 })));
-await sharp(Buffer.from(help)).composite(symbols).png({ palette: true }).toFile('assets/help.png');
+await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="800" height="${height}">
+  <rect width="800" height="${height}" rx="24" fill="${INK}"/>${rows}</svg>`))
+  .composite([...symbols, ...words]).png({ palette: true }).toFile('assets/help.png');

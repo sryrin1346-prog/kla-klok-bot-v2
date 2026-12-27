@@ -16,13 +16,13 @@ export function plainName(name) {
     .replace(/\s+/g, ' ')
     .trim();
   const letters = [...plain];
-  return letters.length > 20 ? `${letters.slice(0, 19).join('')}…` : plain || 'Player';
+  return letters.length > 20 ? `${letters.slice(0, 19).join('')}…` : plain || 'អ្នកលេង';
 }
 
 const escape = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // One line of text as a picture, placed by its left edge, right edge or middle.
-async function text(value, { size, color, x, y, align = 'left' }) {
+export async function text(value, { size, color, x, y, align = 'left' }) {
   const face = /\p{Script=Khmer}/u.test(value) ? KHMER : LATIN;
   const { data, info } = await sharp({
     text: { ...face, text: `<span foreground="${color}">${escape(value)}</span>`, rgba: true, dpi: size * 6 },
@@ -44,8 +44,8 @@ export async function leaderboardImage(players) {
     <rect width="800" height="${height}" rx="24" fill="${INK}"/>${boxes}</svg>`;
 
   const words = [
-    text('Richest players', { size: 30, color: '#e0a526', x: 400, y: 48, align: 'center' }),
-    text('Kla Klok ខ្លាឃ្លោក', { size: 18, color: CREAM, x: 400, y: 94, align: 'center' }),
+    text('អ្នកមានជាងគេ', { size: 30, color: '#e0a526', x: 400, y: 48, align: 'center' }),
+    text('ខ្លាឃ្លោក', { size: 18, color: CREAM, x: 400, y: 94, align: 'center' }),
     ...players.flatMap(({ name, balance }, n) => {
       const y = 153 + n * 76;
       return [

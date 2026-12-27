@@ -1,16 +1,16 @@
 // Text commands such as `kbal` and `kjak 100`. The slash commands work alongside them.
-const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway', dep: 'deposit', deposit: 'deposit', with: 'withdraw', withdraw: 'withdraw', steal: 'steal', fish: 'fish', fishing: 'fish', bless: 'bless' };
-const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give|deposit|dep|withdraw|with|steal|fishing|fish|bless)(?![a-z])(.*)$/is;
+const NAMES = { bal: 'balance', jak: 'klaklok', add: 'addmoney', daily: 'daily', top: 'leaderboard', rules: 'rules', help: 'help', give: 'give', giveaway: 'giveaway', dep: 'deposit', deposit: 'deposit', with: 'withdraw', withdraw: 'withdraw', steal: 'steal', fish: 'fish', fishing: 'fish', bless: 'bless', reset: 'resetmoney' };
+const COMMAND = /^k(bal|jak|add|daily|top|rules|help|giveaway|give|deposit|dep|withdraw|with|steal|fishing|fish|bless|reset)(?![a-z])(.*)$/is;
 const AMOUNT = /^#?(\d{1,16})$/;
 
 export const USAGE = {
-  klaklok: 'Use `kjak` or `kjak 100` (your bet per tap).',
-  addmoney: 'Use `kadd @player 500`.',
-  give: 'Use `kgive @player 500`.',
-  deposit: 'Use `kdep 500`.',
-  withdraw: 'Use `kwith 500`.',
-  steal: 'Use `ksteal @player`.',
-  giveaway: 'Use `kgiveaway 500` or `kgiveaway 500 10` (prize, then minutes).',
+  klaklok: 'សូមប្រើ `kjak` ឬ `kjak 100` (ចំនួនចាក់ក្នុងមួយចុច)។',
+  addmoney: 'សូមប្រើ `kadd @player 500`។',
+  give: 'សូមប្រើ `kgive @player 500`។',
+  deposit: 'សូមប្រើ `kdep 500`។',
+  withdraw: 'សូមប្រើ `kwith 500`។',
+  steal: 'សូមប្រើ `ksteal @player`។',
+  giveaway: 'សូមប្រើ `kgiveaway 500` ឬ `kgiveaway 500 10` (រង្វាន់ រួចចំនួននាទី)។',
 };
 
 // Returns null for ordinary chat, { name, ...args } for a command, or { usage } if the arguments are wrong.
@@ -19,7 +19,7 @@ export function parsePrefix(content) {
   if (!match) return null;
   const name = NAMES[match[1].toLowerCase()];
   const args = match[2].trim().split(/\s+/).filter(Boolean);
-  if (args.some((a) => AMOUNT.test(a) && !Number.isSafeInteger(Number(AMOUNT.exec(a)[1])))) return { usage: 'That number is too big.' };
+  if (args.some((a) => AMOUNT.test(a) && !Number.isSafeInteger(Number(AMOUNT.exec(a)[1])))) return { usage: 'លេខនេះធំពេក។' };
 
   if (name === 'klaklok') {
     if (args.length === 0) return { name };
