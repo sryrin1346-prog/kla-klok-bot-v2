@@ -18,7 +18,8 @@ const store = openStore(join(dataDir, 'klaklok.db'));
 store.refundAll(); // bets left over from a crash
 
 const icons = {};
-const bot = createBot(store, { icons });
+let owners = [];
+const bot = createBot(store, { icons, isOwner: (id) => owners.includes(id) });
 let client;
 
 async function start(textCommands) {
@@ -31,6 +32,9 @@ async function start(textCommands) {
   client.once(Events.ClientReady, async (c) => {
     await uploadEmojis(c.application, icons).catch((err) => console.error('Could not upload symbol images, using emoji', err));
     await c.application.commands.set(commands);
+    // Whoever owns the bot in the Developer Portal (every member, if a team owns it) may add and reset money.
+    const { owner } = await c.application.fetch();
+    owners = owner.members ? [...owner.members.keys()] : [owner.id];
     console.log(`Logged in as ${c.user.tag}. Invite: https://discord.com/oauth2/authorize?client_id=${c.user.id}&scope=bot+applications.commands`);
   });
   client.on(Events.InteractionCreate, (i) => bot.handle(i).catch((err) => console.error('Interaction failed', err)));

@@ -4,9 +4,9 @@ The Cambodian three-dice game, played with free coins.
 
 The bot speaks Khmer. One table per channel: whoever opens it, everyone can bet on it for 15 seconds, then the three dice roll.
 
-Commands: `/klaklok` (open a table), `/balance`, `/daily`, `/leaderboard`, `/rules`, `/give` (send your coins to a player), `/giveaway` (a random joiner wins a prize from your coins), `/deposit`, `/withdraw` (your bank), `/fish`, `/steal`, `/bless`, and `/addmoney` and `/resetmoney` (only the Discord users `_hty3` and `15.vna`). Coins are the same in every server.
+Commands: `/klaklok` (open a table), `/balance`, `/daily`, `/leaderboard`, `/rules`, `/give` (send your coins to a player), `/giveaway` (a random joiner wins a prize from your coins), `/deposit`, `/withdraw` (your bank), `/fish`, `/steal`, `/bless`, and `/addmoney` and `/resetmoney` (the bot owner and the Discord users `_hty3` and `15.vna`). Coins are the same in every server.
 
-Text commands: `kjak` (or `kjak 100` to bet 100 on each symbol you tap), `kbal`, `kgive @player 500`, `kgiveaway 500 10` (prize, minutes), `kadd @player 500` and `kreset` (only those two users), `kdep 500`, `kwith 500`, `kfish`, `ksteal @player`, `kbless`, `kdaily`, `ktop`, `krules`, `khelp` (a picture of all commands).
+Text commands: `kjak` (or `kjak 100` to bet 100 on each symbol you tap), `kbal`, `kgive @player 500`, `kgiveaway 500 10` (prize, minutes), `kadd @player 500` and `kreset` (the same people), `kdep 500`, `kwith 500`, `kfish`, `ksteal @player`, `kbless`, `kdaily`, `ktop`, `krules`, `khelp` (a picture of all commands).
 They need **Message Content Intent** switched on under **Bot** in the Discord Developer Portal.
 
 ## Setup

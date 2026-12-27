@@ -20,7 +20,7 @@ const HELP_IMAGE = fileURLToPath(new URL('../assets/help.png', import.meta.url))
 // The betting mat: the six symbols, laid out like the buttons under it.
 const TABLE_IMAGE = readFileSync(new URL('../assets/table.png', import.meta.url));
 export const TABLE_MS = 15_000;
-// The only Discord usernames that may add or reset money.
+// These Discord usernames and the bot owner may add or reset money.
 export const MONEY_ADMINS = ['_hty3', '15.vna'];
 const LISTED_PLAYERS = 20; // keeps a busy table inside Discord's text limit
 
@@ -103,7 +103,7 @@ const cards = (containers, files = []) => ({
 });
 
 export function createBot(store, {
-  tableMs = TABLE_MS, spinMs = SPIN_MS + 1_000, roll = rollFor, fairRoll = rollDice, icons = {},
+  tableMs = TABLE_MS, spinMs = SPIN_MS + 1_000, roll = rollFor, fairRoll = rollDice, icons = {}, isOwner = () => false,
   pick = (list) => list[randomInt(list.length)],
 } = {}) {
   const rounds = new Map(); // round id -> table open for bets
@@ -112,7 +112,7 @@ export function createBot(store, {
   // Uploaded picture if there is one, otherwise the plain emoji.
   const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
   const label = (key) => `${icon(key)} ${SYMBOLS[key].khmer}`;
-  const isMoneyAdmin = (user) => MONEY_ADMINS.includes(user.username);
+  const isMoneyAdmin = (user) => MONEY_ADMINS.includes(user.username) || isOwner(user.id);
   const notEnough = (user) => ephemeral(`លុយមិនគ្រប់ទេ។ អ្នកមាន ${coins(store.balance(user))}។`);
 
   // One line for each player, listing what they put on the table.
