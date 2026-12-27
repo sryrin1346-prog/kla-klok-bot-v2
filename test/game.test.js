@@ -65,7 +65,7 @@ test('one table: several players bet, then the dice roll when the time is up', a
   await bot.handle(second);
   assert.match(second.sent[0].embeds[0].description, /មានតុ/);
 
-  await new Promise((r) => setTimeout(r, 1500));
+  while (open.sent.at(-1).files?.[0]?.name !== 'dice.png') await flush(); // drawing the dice takes a moment
   assert.equal(rolled, 1);
   assert.equal(store.balance('a'), 1300);
   assert.equal(store.balance('b'), 1100); // crab wins 200, fish loses 100
