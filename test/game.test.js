@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { payout, rollDice, rollFor } from '../src/game.js';
 import { openStore } from '../src/store.js';
-import { createBot, commands } from '../src/bot.js';
+import { createBot, commands, TABLE_MS } from '../src/bot.js';
 import { uploadEmojis } from '../src/images.js';
 import { leaderboardImage, plainName } from '../src/leaderboard.js';
 
@@ -16,14 +16,14 @@ test('pays 1x, 2x, 3x plus the stake', () => {
   assert.equal(payout('fish', 10, ['fish', 'fish', 'crab']), 30);
   assert.equal(payout('fish', 10, ['fish', 'fish', 'fish']), 40);
   assert.equal(rollDice().length, 3);
-  assert.equal(commands.length, 13);
+  assert.equal(commands.length, 14);
 });
 
 function fake(user, extra) {
   const sent = [];
   const send = async (m) => void sent.push(JSON.parse(JSON.stringify(m)));
   return {
-    sent, id: 'r1', guildId: 'g', channelId: 'c', user: { id: user },
+    sent, id: 'r1', guildId: 'g', channelId: 'c', user: { id: user, username: user },
     reply: send, update: send, editReply: send, showModal: send, deferUpdate: async () => {},
     isModalSubmit: () => false,
     inGuild: () => true,
@@ -33,33 +33,84 @@ function fake(user, extra) {
   };
 }
 
-test('picking a symbol spins and pays at once', async () => {
+const flush = () => new Promise((r) => setTimeout(r, 50));
+const bet = async (bot, user, symbol, amount, round = 'r1') => {
+  const i = fake(user, {
+    customId: `kk:${round}:bet:${symbol}`,
+    ...(amount === undefined ? {} : { isModalSubmit: () => true, fields: { getTextInputValue: () => amount } }),
+  });
+  await bot.handle(i);
+  return i.sent[0];
+};
+
+test('one table: several players bet, then the dice roll when the time is up', async () => {
   const store = openStore(':memory:');
-  const bot = createBot(store, { spinMs: 0, roll: () => ['tiger', 'tiger', 'crab'] });
+  let rolled = 0;
+  const bot = createBot(store, { tableMs: 200, spinMs: 0, fairRoll: () => (rolled++, ['tiger', 'tiger', 'crab']) });
   const open = fake('a', { commandName: 'klaklok' });
   await bot.handle(open);
-  // One card, with the two symbol rows inside it.
   assert.equal(open.sent[0].components[0].components.filter((c) => c.type === 1).length, 2);
+  assert.equal(open.sent[0].files[0].name, 'table.png');
 
-  const press = async (user, extra = {}) => {
-    const i = fake(user, { customId: 'kk:r1:bet:tiger', ...extra });
-    await bot.handle(i);
-    return i.sent[0];
-  };
-  const submit = (amount) => press('a', { isModalSubmit: () => true, fields: { getTextInputValue: () => amount } });
-  assert.match((await press('b')).embeds[0].description, /<@a>'s table/);
-  assert.equal((await press('a')).custom_id, 'kk:r1:bet:tiger'); // asks for the amount
-  assert.match((await submit('lots')).embeds[0].description, /whole number/);
-  assert.match((await submit('-5')).embeds[0].description, /whole number/);
-  assert.match((await submit('5000')).embeds[0].description, /Not enough/);
-  await submit(' 100 ');
+  assert.equal((await bet(bot, 'b', 'crab')).custom_id, 'kk:r1:bet:crab'); // asks for the amount
+  assert.match((await bet(bot, 'b', 'crab', '-5')).embeds[0].description, /លេខគត់/);
+  assert.match((await bet(bot, 'b', 'crab', '5000')).embeds[0].description, /មិនគ្រប់/);
+  await bet(bot, 'a', 'tiger', ' 100 ');
+  await bet(bot, 'a', 'tiger', '50'); // adds to the same bet
+  await bet(bot, 'b', 'crab', '200');
+  await bet(bot, 'b', 'fish', '100');
+  assert.match(JSON.stringify(open.sent.at(-1).components), /<@a>.*150.*<@b>.*200.*100/);
 
-  assert.deepEqual(store.totals('a'), { balance: 1200, won: 200, lost: 0 });
-  assert.equal(open.sent.at(-2).files[0].name, 'spin.gif');
-  const result = JSON.stringify(open.sent.at(-1).components);
-  assert.match(result, /won \*\*200\*\* coins/);
+  const second = fake('b', { commandName: 'klaklok', id: 'r2' });
+  await bot.handle(second);
+  assert.match(second.sent[0].embeds[0].description, /មានតុ/);
+
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(rolled, 1);
+  assert.equal(store.balance('a'), 1300);
+  assert.equal(store.balance('b'), 1100); // crab wins 200, fish loses 100
   assert.equal(open.sent.at(-1).files[0].name, 'dice.png');
-  assert.match((await press('a')).embeds[0].description, /closed/);
+  assert.match((await bet(bot, 'a', 'tiger')).embeds[0].description, /បិទ/);
+  bot.shutdown();
+});
+
+test('a table with no bets just closes, and the default timer is 15 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal(TABLE_MS, 15_000);
+  const bot = createBot(openStore(':memory:'));
+  const open = fake('a', { commandName: 'klaklok' });
+  await bot.handle(open);
+  t.mock.timers.tick(15_000);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.match(JSON.stringify(open.sent.at(-1)), /គ្មានអ្នកចាក់/);
+});
+
+test('only _hty3 and 15.vna can reset everyone, after confirming', async () => {
+  const store = openStore(':memory:');
+  const bot = createBot(store);
+  store.addCoins('rich', 5000);
+  store.deposit('rich', 3000);
+  await bot.handle(fake('a', { commandName: 'klaklok' }));
+  await bet(bot, 'rich', 'fish', '500');
+
+  const refused = fake('admin', { commandName: 'resetmoney', memberPermissions: { has: () => true } });
+  await bot.handle(refused);
+  assert.match(refused.sent[0].embeds[0].description, /គ្មានសិទ្ធិ/);
+
+  const ask = fake('15.vna', { commandName: 'resetmoney', id: 'x1' });
+  await bot.handle(ask);
+  assert.equal(store.bank('rich'), 3000); // nothing happens until confirmed
+  const press = async (user) => {
+    const i = fake(user, { customId: 'kkr:x1' });
+    await bot.handle(i);
+    return JSON.stringify(i.sent[0]);
+  };
+  assert.match(await press('_hty3'), /មិនមែន/);
+  await press('15.vna');
+  await flush();
+  assert.deepEqual([store.balance('rich'), store.bank('rich'), store.refundAll()], [1000, 0, 0]);
+  assert.match(await press('15.vna'), /ផុតកំណត់/);
 });
 
 test('uploads symbol pictures once and puts them on the buttons', async () => {
@@ -90,33 +141,33 @@ test('uploads symbol pictures once and puts them on the buttons', async () => {
   bot.shutdown();
 });
 
-test('administrators and the bot owner can add coins', async () => {
+test('only _hty3 and 15.vna can add coins', async () => {
   const store = openStore(':memory:');
-  const bot = createBot(store, { isOwner: (id) => id === 'boss' });
-  const add = async (user, amount = 250, admin = false) => {
+  const bot = createBot(store);
+  const add = async (user, amount = 250) => {
     const i = fake(user, {
       commandName: 'addmoney',
-      memberPermissions: { has: () => admin },
+      memberPermissions: { has: () => true }, // a server administrator gets no special treatment
       options: { getUser: () => ({ id: 'p' }), getInteger: () => amount },
     });
     await bot.handle(i);
     return i.sent[0].embeds[0].description;
   };
-  assert.match(await add('a'), /Only server administrators/);
+  assert.match(await add('administrator'), /គ្មានសិទ្ធិ/);
   assert.equal(store.balance('p'), 1000);
-  assert.match(await add('boss'), /1,250/);
-  assert.match(await add('mod', 5_000_000_000, true), /5,000,001,250/);
-  assert.match(await add('mod', Number.MAX_SAFE_INTEGER, true), /at most/);
-  assert.equal(store.balance('p'), 5_000_001_250);
+  assert.match(await add('_hty3'), /1,250/);
+  assert.match(await add('15.vna'), /1,500/);
+  assert.match(await add('_hty3', Number.MAX_SAFE_INTEGER), /ច្រើនបំផុត/);
+  assert.equal(store.balance('p'), 1500);
 });
 
 test('k text commands', async () => {
   const store = openStore(':memory:');
-  const bot = createBot(store, { spinMs: 0, roll: () => ['tiger', 'crab', 'fish'], isOwner: (id) => id === 'boss' });
+  const bot = createBot(store, { spinMs: 0, roll: () => ['tiger', 'crab', 'fish'], tableMs: 100 });
   const say = async (content, { user = 'host' } = {}) => {
     const sent = [];
     await bot.handleMessage({
-      content, id: 'm1', guildId: 'g', channelId: 'c', author: { id: user },
+      content, id: 'm1', guildId: 'g', channelId: 'c', author: { id: user, username: user },
       inGuild: () => true,
       mentions: { users: new Map([['42', { id: '42' }]]) },
       reply: async (p) => {
@@ -128,19 +179,21 @@ test('k text commands', async () => {
   };
   assert.equal(await say('kbalance please'), undefined);
   assert.equal(await say('kbal is a nice word'), undefined);
-  assert.match(await say('KBAL'), /1,000.*Won.*Lost/);
-  assert.match(await say('kdaily'), /500\*\* coins are yours/);
-  assert.match(await say('kdaily'), /Come back/);
+  assert.match(await say('KBAL'), /1,000.*ឈ្នះ.*ចាញ់/);
+  assert.match(await say('kdaily'), /\+500/);
+  assert.match(await say('kdaily'), /ត្រឡប់មកវិញ/);
   assert.match(await say('khelp'), /attachment:\/\/help\.png/);
   assert.match(await say('ktop'), /attachment:\/\/top\.png/);
-  assert.match(await say('kadd <@42> 500'), /Only server administrators/);
-  assert.match(await say('kadd <@42> 500', { user: 'boss' }), /1,500/);
-  assert.match(await say('kadd 500', { user: 'boss' }), /Use `kadd/);
-  assert.match(await say('kjak abc'), /Use `kjak/);
+  assert.match(await say('kadd <@42> 500'), /គ្មានសិទ្ធិ/);
+  assert.match(await say('kadd <@42> 500', { user: '_hty3' }), /1,500/);
+  assert.match(await say('kadd 500', { user: '_hty3' }), /kadd @player/);
+  assert.match(await say('kjak abc'), /kjak 100/);
 
-  assert.match(await say('kjak #100'), /Your bet: \*\*100\*\*/);
+  assert.match(await say('kjak #100'), /table\.png/);
   const before = store.balance('host');
-  await bot.handle(fake('host', { customId: 'kk:m1:bet:tiger' })); // no pop-up, spins straight away
+  await bot.handle(fake('host', { customId: 'kk:m1:bet:tiger' })); // no pop-up, the amount is already set
+  assert.equal(store.balance('host'), before - 100);
+  await new Promise((r) => setTimeout(r, 1000));
   assert.equal(store.balance('host'), before + 100);
   bot.shutdown();
 });
@@ -148,7 +201,7 @@ test('k text commands', async () => {
 test('leaderboard picture draws names the fonts can show', async () => {
   assert.equal(plainName('ᵀ³ᶻᶻʸ 🪐'), 'T3zzy');
   assert.equal(plainName('សុខា'), 'សុខា');
-  assert.equal(plainName('🔥🔥'), 'Player');
+  assert.equal(plainName('🔥🔥'), 'អ្នកលេង');
   const png = await leaderboardImage([{ name: '<a&b>', balance: 5 }]);
   assert.equal(png.subarray(1, 4).toString(), 'PNG');
 });
@@ -176,7 +229,7 @@ function chat(bot, user) {
   };
   const say = async (content) => {
     await bot.handleMessage({
-      content, id: 'm9', guildId: 'g', channelId: 'c', author: { id: user },
+      content, id: 'm9', guildId: 'g', channelId: 'c', author: { id: user, username: user },
       inGuild: () => true,
       mentions: { users: new Map([['42', { id: '42' }], [user, { id: user }]]) },
       reply: message.reply,
@@ -192,9 +245,9 @@ test('players give each other coins', async () => {
   assert.equal(store.balance('7'), 700);
   assert.equal(store.balance('42'), 1300);
   await a.say('kgive <@42> 5000');
-  assert.match(a.sent.at(-1), /Not enough/);
+  assert.match(a.sent.at(-1), /មិនគ្រប់/);
   await a.say('kgive <@7> 10');
-  assert.match(a.sent.at(-1), /yourself/);
+  assert.match(a.sent.at(-1), /ខ្លួនឯង/);
   assert.equal(store.balance('7'), 700);
 });
 
@@ -212,15 +265,15 @@ test('giveaway: the prize is held, then paid to a joiner or returned', async (t)
 
   await host.say('kgiveaway 400 2');
   assert.equal(store.balance('host'), 600);
-  assert.match(await join('host'), /your own/);
-  assert.match(await join('a'), /Joined: \*\*1/);
-  assert.match(await join('a'), /already in/);
+  assert.match(await join('host'), /ខ្លួនឯង/);
+  assert.match(await join('a'), /អ្នកចូលរួម៖ \*\*1/);
+  assert.match(await join('a'), /បានចូលរួមហើយ/);
   t.mock.timers.tick(120_000);
   await flush();
   assert.equal(store.balance('a'), 1400);
   assert.equal(store.balance('host'), 600);
-  assert.match(host.sent.at(-1), /you won \*\*400/);
-  assert.match(await join('b'), /has ended/);
+  assert.match(host.sent.at(-1), /អ្នកឈ្នះ \*\*400/);
+  assert.match(await join('b'), /ចប់ហើយ/);
 
   await host.say('kgiveaway 100');
   t.mock.timers.tick(5 * 60_000);
@@ -249,13 +302,13 @@ test('bank: deposit and withdraw with k commands, counted on the leaderboard', a
   await a.say('kdep 600');
   assert.deepEqual([store.balance('7'), store.bank('7')], [400, 600]);
   await a.say('kdep 500');
-  assert.match(a.sent.at(-1), /Not enough/);
+  assert.match(a.sent.at(-1), /មិនគ្រប់/);
   await a.say('kwithdraw 100');
   assert.deepEqual([store.balance('7'), store.bank('7')], [500, 500]);
   await a.say('kwith 501');
-  assert.match(a.sent.at(-1), /Not enough/);
+  assert.match(a.sent.at(-1), /មិនគ្រប់/);
   await a.say('kbal');
-  assert.match(a.sent.at(-1), /Bank.*500.*Total.*1,000/);
+  assert.match(a.sent.at(-1), /ធនាគារ.*500.*សរុប.*1,000/);
   assert.equal(store.leaderboard()[0].balance, 1000);
   const before = a.sent.length;
   await a.say('kwith you later');
@@ -291,8 +344,8 @@ test('fishing, blessing and stealing', async () => {
   assert.equal(store.steal('t', 'v', now + 1_200_000).status, 'poorVictim');
 
   const a = chat(createBot(store), '7');
-  for (const [say, reply] of [['kfishing', /caught/], ['kbless', /blessed/], ['ksteal <@42>', /less than/],
-    ['ksteal <@7>', /yourself/], ['ksteal', /Use `ksteal/]]) {
+  for (const [say, reply] of [['kfishing', /ស្ទូចបាន/], ['kbless', /ទទួលពរ/], ['ksteal <@42>', /តិចជាង/],
+    ['ksteal <@7>', /ខ្លួនឯង/], ['ksteal', /ksteal @player/]]) {
     await a.say(say);
     assert.match(a.sent.at(-1), reply);
   }

@@ -1,61 +1,72 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, EmbedBuilder, InteractionContextType, LabelBuilder,
-  MessageFlags, ModalBuilder, PermissionFlagsBits, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
+  MessageFlags, ModalBuilder, SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { randomInt } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { SYMBOLS, WIN_PERCENT, rollFor } from './game.js';
+import { SYMBOLS, WIN_PERCENT, rollDice, rollFor } from './game.js';
 import { SPIN_MS, resultImage, spinAnimation } from './images.js';
 import { leaderboardImage } from './leaderboard.js';
 import { parsePrefix } from './prefix.js';
 import {
-  BLESSED_STEAL_PERCENT, BLESS_MS, BLESS_WAIT_MS, DAILY_AMOUNT, MAX_COINS, STEAL_MINIMUM, STEAL_PERCENT,
+  BLESSED_STEAL_PERCENT, BLESS_MS, BLESS_WAIT_MS, DAILY_AMOUNT, MAX_COINS, START_BALANCE, STEAL_MINIMUM, STEAL_PERCENT,
 } from './store.js';
 
 const GIVEAWAY_MINUTES = 5;
 const MAX_GIVEAWAY_MINUTES = 1440;
 // Redraw with `node scripts/draw.mjs` when the commands change.
 const HELP_IMAGE = fileURLToPath(new URL('../assets/help.png', import.meta.url));
+// The betting mat: the six symbols, laid out like the buttons under it.
+const TABLE_IMAGE = readFileSync(new URL('../assets/table.png', import.meta.url));
+export const TABLE_MS = 15_000;
+// The only Discord usernames that may add or reset money.
+export const MONEY_ADMINS = ['_hty3', '15.vna'];
+const LISTED_PLAYERS = 20; // keeps a busy table inside Discord's text limit
 
 export const commands = [
-  ['klaklok', 'Pick a symbol and spin'],
-  ['balance', 'See how many coins you have'],
-  ['daily', `Claim ${DAILY_AMOUNT} free coins every 24 hours`],
-  ['leaderboard', 'Richest players everywhere'],
-  ['rules', 'How to play Kla Klok'],
-  ['fish', 'Go fishing for coins, once a minute'],
-  ['bless', 'Get a blessing: better fishing and stealing'],
+  ['klaklok', 'បើកតុខ្លាឃ្លោក ឲ្យគ្រប់គ្នាចាក់'],
+  ['balance', 'មើលលុយរបស់អ្នក'],
+  ['daily', `ទទួលលុយឥតគិតថ្លៃ ${DAILY_AMOUNT} រៀងរាល់ ២៤ ម៉ោង`],
+  ['leaderboard', 'អ្នកលេងដែលមានលុយច្រើនជាងគេ'],
+  ['rules', 'របៀបលេងខ្លាឃ្លោក'],
+  ['fish', 'ស្ទូចត្រីរកលុយ ម្ដងក្នុងមួយនាទី'],
+  ['bless', 'សុំពរ៖ ស្ទូចត្រី និងលួចបានល្អជាងមុន'],
+  ['resetmoney', 'អ្នកគ្រប់គ្រងលុយ៖ កំណត់លុយគ្រប់គ្នាឡើងវិញ'],
 ].map(([name, description]) =>
   new SlashCommandBuilder().setName(name).setDescription(description)
     .setContexts(InteractionContextType.Guild).toJSON(),
 );
 
+const playerOption = (description) => (o) => o.setName('player').setDescription(description).setRequired(true);
+const amountOption = (description = 'ចំនួនលុយ') => (o) =>
+  o.setName('amount').setDescription(description).setMinValue(1).setRequired(true);
+
 commands.push(
-  new SlashCommandBuilder().setName('addmoney').setDescription('Administrators: give coins to a player')
+  new SlashCommandBuilder().setName('addmoney').setDescription('អ្នកគ្រប់គ្រងលុយ៖ បន្ថែមលុយឲ្យអ្នកលេង')
     .setContexts(InteractionContextType.Guild)
-    .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
-    .addIntegerOption((o) => o.setName('amount').setDescription('How many coins')
-      .setMinValue(1).setRequired(true))
+    .addUserOption(playerOption('អ្នកទទួលលុយ'))
+    .addIntegerOption(amountOption())
     .toJSON(),
-  new SlashCommandBuilder().setName('give').setDescription('Give some of your coins to a player')
+  new SlashCommandBuilder().setName('give').setDescription('ចែកលុយរបស់អ្នកឲ្យអ្នកលេងផ្សេង')
     .setContexts(InteractionContextType.Guild)
-    .addUserOption((o) => o.setName('player').setDescription('Who gets the coins').setRequired(true))
-    .addIntegerOption((o) => o.setName('amount').setDescription('How many coins').setMinValue(1).setRequired(true))
+    .addUserOption(playerOption('អ្នកទទួលលុយ'))
+    .addIntegerOption(amountOption())
     .toJSON(),
-  new SlashCommandBuilder().setName('giveaway').setDescription('Give your coins to a random player who joins')
+  new SlashCommandBuilder().setName('giveaway').setDescription('ចែករង្វាន់ពីលុយរបស់អ្នក ដល់អ្នកចូលរួមម្នាក់ដោយចៃដន្យ')
     .setContexts(InteractionContextType.Guild)
-    .addIntegerOption((o) => o.setName('amount').setDescription('Prize, paid from your coins').setMinValue(1).setRequired(true))
-    .addIntegerOption((o) => o.setName('minutes').setDescription(`How long people can join (default ${GIVEAWAY_MINUTES})`)
+    .addIntegerOption(amountOption('រង្វាន់ ដកពីលុយរបស់អ្នក'))
+    .addIntegerOption((o) => o.setName('minutes').setDescription(`រយៈពេលចូលរួម ជានាទី (ធម្មតា ${GIVEAWAY_MINUTES})`)
       .setMinValue(1).setMaxValue(MAX_GIVEAWAY_MINUTES))
     .toJSON(),
-  new SlashCommandBuilder().setName('steal').setDescription("Try to rob a player's wallet")
+  new SlashCommandBuilder().setName('steal').setDescription('សាកលួចលុយពីកាបូបអ្នកលេងផ្សេង')
     .setContexts(InteractionContextType.Guild)
-    .addUserOption((o) => o.setName('player').setDescription('Who to rob').setRequired(true))
+    .addUserOption(playerOption('អ្នកដែលត្រូវលួច'))
     .toJSON(),
-  ...[['deposit', 'Move coins into your bank'], ['withdraw', 'Take coins out of your bank']].map(([name, description]) =>
+  ...[['deposit', 'ដាក់លុយចូលធនាគារ'], ['withdraw', 'ដកលុយពីធនាគារ']].map(([name, description]) =>
     new SlashCommandBuilder().setName(name).setDescription(description)
       .setContexts(InteractionContextType.Guild)
-      .addIntegerOption((o) => o.setName('amount').setDescription('How many coins').setMinValue(1).setRequired(true))
+      .addIntegerOption(amountOption())
       .toJSON()),
 );
 
@@ -64,13 +75,13 @@ const button = (id, text, style = ButtonStyle.Secondary) =>
 
 const coins = (n) => n.toLocaleString('en-US');
 const QUOTES = [
-  'Every sunrise deals a fresh hand. Play it with courage.',
-  'The tiger does not rush. Patience wins more than luck.',
-  'A small seed grows a great gourd. Start where you are.',
-  'The rooster crows again no matter how dark the night was.',
-  'Even against the current, the fish keeps swimming. So can you.',
-  'Fortune visits those who keep showing up.',
-  'Yesterday\'s roll is gone. Today is yours.',
+  'ថ្ងៃថ្មី សំណាងថ្មី។ ចូរលេងដោយក្លាហាន។',
+  'ខ្លាមិនប្រញាប់ទេ។ ការអត់ធ្មត់ឈ្នះជាងសំណាង។',
+  'គ្រាប់ពូជតូច ដុះជាផ្លែឃ្លោកធំ។ ចាប់ផ្ដើមពីកន្លែងដែលអ្នកនៅ។',
+  'មាន់នៅតែរងាវ ទោះយប់ងងឹតប៉ុណ្ណាក៏ដោយ។',
+  'ទោះហែលបញ្ច្រាសទឹក ត្រីនៅតែហែលទៅមុខ។ អ្នកក៏ធ្វើបាន។',
+  'សំណាងតែងរកអ្នកដែលមិនបោះបង់។',
+  'គ្រាប់ឡុកឡាក់ម្សិលមិញកន្លងផុតហើយ។ ថ្ងៃនេះជារបស់អ្នក។',
 ];
 const inspire = () => QUOTES[Math.floor(Math.random() * QUOTES.length)];
 // A private reply holding one classic embed.
@@ -92,83 +103,98 @@ const cards = (containers, files = []) => ({
 });
 
 export function createBot(store, {
-  tableMs = 60_000, spinMs = SPIN_MS + 1_000, roll = rollFor, icons = {}, isOwner = () => false,
+  tableMs = TABLE_MS, spinMs = SPIN_MS + 1_000, roll = rollFor, fairRoll = rollDice, icons = {},
   pick = (list) => list[randomInt(list.length)],
 } = {}) {
-  const rounds = new Map(); // round id -> table waiting for its player to pick
+  const rounds = new Map(); // round id -> table open for bets
+  const resets = new Map(); // id -> who asked to reset, waiting for them to confirm
   const giveaways = new Map(); // id -> running giveaway
   // Uploaded picture if there is one, otherwise the plain emoji.
   const icon = (key) => icons[key] ?? SYMBOLS[key].emoji;
+  const label = (key) => `${icon(key)} ${SYMBOLS[key].khmer}`;
+  const isMoneyAdmin = (user) => MONEY_ADMINS.includes(user.username);
+  const notEnough = (user) => ephemeral(`លុយមិនគ្រប់ទេ។ អ្នកមាន ${coins(store.balance(user))}។`);
+
+  // One line for each player, listing what they put on the table.
+  function betList(round) {
+    const lines = [...round.bets].map(([user, bets]) =>
+      `<@${user}>៖ ${[...bets].map(([symbol, amount]) => `${label(symbol)} **${coins(amount)}**`).join(' · ')}`);
+    const hidden = lines.length - LISTED_PLAYERS;
+    return lines.length
+      ? lines.slice(0, LISTED_PLAYERS).join('\n') + (hidden > 0 ? `\n… និងអ្នកលេង ${hidden} នាក់ទៀត` : '')
+      : '-# មិនទាន់មានអ្នកចាក់ទេ';
+  }
 
   function table(round) {
     const keys = Object.keys(SYMBOLS);
     const row = (slice) => new ActionRowBuilder().addComponents(slice.map(
-      (k) => button(`kk:${round.id}:bet:${k}`, SYMBOLS[k].name, ButtonStyle.Primary).setEmoji(icon(k)),
+      (k) => button(`kk:${round.id}:bet:${k}`, SYMBOLS[k].khmer, ButtonStyle.Primary).setEmoji(icon(k)),
     ));
     const container = card()
       .addTextDisplayComponents(text(
-        '### Kla Klok ខ្លាឃ្លោក\n' +
-        `<@${round.host}>, pick a symbol and the dice spin right away.` +
-        (round.stake ? `\nYour bet: **${coins(round.stake)}**` : ''),
+        '### 🎲 តុខ្លាឃ្លោក\n' +
+        `<@${round.host}> បានបើកតុ។ គ្រប់គ្នាអាចចាក់បាន!\n⏳ បិទការចាក់ <t:${Math.ceil(round.endsAt / 1000)}:R>`,
       ))
+      .addMediaGalleryComponents(picture('table.png'))
+      .addActionRowComponents(row(keys.slice(0, 3)), row(keys.slice(3)))
       .addSeparatorComponents((s) => s)
-      .addActionRowComponents(row(keys.slice(0, 3)), row(keys.slice(3)));
-    if (!round.stake) {
-      container.addTextDisplayComponents(text('-# After you pick, type how much you want to bet.'));
-    }
-    return cards([container]);
+      .addTextDisplayComponents(text(betList(round)));
+    return { ...cards([container], [{ attachment: TABLE_IMAGE, name: 'table.png' }]), attachments: [] };
   }
+
+  // Edits to one table go out one after another, so a late bet can't overwrite the dice.
+  function show(round, payload) {
+    const sent = round.queue.then(() => round.command.editReply(payload));
+    round.queue = sent.catch(() => {});
+    return sent;
+  }
+
+  const closedCard = (message) => ({ ...cards([card().addTextDisplayComponents(text(message))]), attachments: [] });
 
   // The box that pops up after tapping a symbol.
   function betForm(round, symbol, balance) {
     return new ModalBuilder()
       .setCustomId(`kk:${round.id}:bet:${symbol}`)
-      .setTitle(`Bet on ${SYMBOLS[symbol].name}`)
+      .setTitle(`ចាក់លើ ${SYMBOLS[symbol].khmer}`)
       .addLabelComponents(
         new LabelBuilder()
-          .setLabel('How much do you want to bet?')
-          .setDescription(`You have ${balance} coins.`)
+          .setLabel('តើអ្នកចង់ចាក់ប៉ុន្មាន?')
+          .setDescription(`អ្នកមាន ${balance}។`)
           .setTextInputComponent(
             new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short)
-              .setPlaceholder('For example 100').setMaxLength(21).setRequired(true),
+              .setPlaceholder('ឧទាហរណ៍ 100').setMaxLength(21).setRequired(true),
           ),
       );
   }
 
-  // Removes a table so it can only be played once.
-  function close(round) {
-    clearTimeout(round.timer);
-    return rounds.delete(round.id);
-  }
-
-  async function expire(round) {
-    if (!close(round)) return;
-    await round.command.editReply(cards([card().addTextDisplayComponents(text('Table closed, no bet was placed.'))]))
-      .catch(console.error);
-  }
-
-  // Takes the bet and spins at once. The table stays open if the player can't afford it.
+  // Takes the bet and adds it to the table. The dice roll when the timer ends.
   async function play(i, round, symbol, amount) {
-    if (!store.placeBet(round.id, i.user.id, symbol, amount)) {
-      return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(i.user.id))}. Bet less or try /daily.`));
-    }
-    close(round); // before any await, so a second tap can't bet again
+    if (!store.placeBet(round.id, i.user.id, symbol, amount)) return i.reply(notEnough(i.user.id));
+    const bets = round.bets.get(i.user.id) ?? new Map();
+    round.bets.set(i.user.id, bets.set(symbol, (bets.get(symbol) ?? 0) + amount));
     await i.deferUpdate().catch(console.error);
-    return spin(round, symbol);
+    // The timer may have run out while Discord was answering.
+    if (rounds.has(round.id)) await show(round, table(round)).catch(console.error);
   }
 
-  async function spin(round, chosen) {
+  // Closes betting, rolls the dice and pays everyone.
+  async function spin(round) {
+    if (!rounds.delete(round.id)) return;
+    clearTimeout(round.timer);
     try {
+      if (!round.bets.size) return await show(round, closedCard('តុបានបិទ គ្មានអ្នកចាក់ទេ។'));
       // Settle before any network call, so a Discord error can't strand coins.
-      const dice = roll(chosen);
-      const [result] = store.settle(round.id, dice);
-      const show = (containers, files) => round.command.editReply(cards(containers, files));
+      // With everyone on one symbol the dice are weighted; otherwise they are fair.
+      const symbols = [...new Set([...round.bets.values()].flatMap((b) => [...b.keys()]))];
+      const dice = symbols.length === 1 ? roll(symbols[0]) : fairRoll();
+      const results = store.settle(round.id, dice);
       const reels = async (draw, name) => ({ attachment: await draw(dice), name });
+      const update = async (containers, files) => show(round, { ...cards(containers, files), attachments: [] });
 
       // If the animation fails, the result below still goes out.
       try {
-        await show(
-          [card().addTextDisplayComponents(text('### Spinning…')).addMediaGalleryComponents(picture('spin.gif'))],
+        await update(
+          [card().addTextDisplayComponents(text('### កំពុងក្រឡុក…')).addMediaGalleryComponents(picture('spin.gif'))],
           [await reels(spinAnimation, 'spin.gif')],
         );
         await new Promise((r) => setTimeout(r, spinMs));
@@ -176,35 +202,68 @@ export function createBot(store, {
         console.error(err);
       }
 
-      const { user, symbol, staked, net, balance } = result;
-      const outcome = net > 0 ? `You won **${coins(net)}** coins` : `You lost **${coins(-net)}** coins`;
+      const players = new Map(); // user -> their total for the round
+      for (const r of results) {
+        players.set(r.user, { net: r.net + (players.get(r.user)?.net ?? 0), balance: r.balance });
+      }
+      const lines = [...players].map(([user, { net, balance }]) => {
+        const outcome = net > 0 ? `ឈ្នះ **${coins(net)}** 🎉` : net < 0 ? `ចាញ់ **${coins(-net)}**` : 'រួចខ្លួន';
+        return `<@${user}> ${outcome} (នៅសល់ ${coins(balance)})`;
+      });
+      const hidden = lines.length - LISTED_PLAYERS;
       // The winnings sit under the roll.
-      await show(
+      await update(
         [card()
-          .addTextDisplayComponents(text(`### ${dice.map((d) => SYMBOLS[d].name).join(' · ')}`))
+          .addTextDisplayComponents(text(`### ${dice.map((d) => SYMBOLS[d].khmer).join(' · ')}`))
           .addMediaGalleryComponents(picture('dice.png'))
           .addSeparatorComponents((s) => s)
           .addTextDisplayComponents(text(
-            `<@${user}> bet **${coins(staked)}** on ${icon(symbol)} ${SYMBOLS[symbol].name}\n` +
-            `${outcome} (balance ${coins(balance)})`,
+            lines.slice(0, LISTED_PLAYERS).join('\n') + (hidden > 0 ? `\n… និងអ្នកលេង ${hidden} នាក់ទៀត` : ''),
           ))],
         [await reels(resultImage, 'dice.png')],
       );
     } catch (err) {
       console.error('Round failed', err);
-      store.refundRound(round.id);
+      store.refundRound(round.id); // does nothing once the round is settled
     }
+  }
+
+  // Cancels every open table and giveaway. The caller decides what happens to the held coins.
+  function cancelAll() {
+    const open = [...rounds.values()];
+    const running = [...giveaways.values()];
+    for (const g of [...open, ...running]) clearTimeout(g.timer);
+    rounds.clear();
+    giveaways.clear();
+    return { open, running };
+  }
+
+  async function onReset(i) {
+    const id = i.customId.slice('kkr:'.length);
+    if (!isMoneyAdmin(i.user) || resets.get(id) !== i.user.id) {
+      return i.reply(ephemeral('ប៊ូតុងនេះមិនមែនសម្រាប់អ្នកទេ ឬផុតកំណត់ហើយ។'));
+    }
+    resets.delete(id);
+    const { open, running } = cancelAll();
+    const players = store.reset();
+    await i.update({
+      embeds: [note(`<@${i.user.id}> បានកំណត់លុយអ្នកលេង **${players}** នាក់ឡើងវិញ។ ` +
+        `ម្នាក់ៗមាន **${coins(START_BALANCE)}** ក្នុងកាបូប ហើយធនាគារទទេ។`, GREEN)],
+      components: [], allowedMentions: { parse: [] },
+    });
+    for (const round of open) await show(round, closedCard('តុត្រូវបានបោះបង់ ព្រោះលុយត្រូវបានកំណត់ឡើងវិញ។')).catch(console.error);
+    for (const g of running) await g.message?.edit(giveawayCard(g, 'ការចែករង្វាន់ត្រូវបានបោះបង់ ព្រោះលុយត្រូវបានកំណត់ឡើងវិញ។')).catch(console.error);
   }
 
   function giveawayCard(g, result) {
     const container = card().addTextDisplayComponents(text(
-      `### 🎉 Giveaway: ${coins(g.prize)} coins\nFrom <@${g.host}>\n\n` +
-      (result ?? `Tap **Join** to enter. The winner is drawn <t:${Math.ceil(g.endsAt / 1000)}:R>.\n` +
-        `Joined: **${g.entrants.size}**`),
+      `### 🎉 ចែករង្វាន់៖ ${coins(g.prize)}\nពី <@${g.host}>\n\n` +
+      (result ?? `ចុច **ចូលរួម** ដើម្បីចូលឈ្មោះ។ ប្រកាសអ្នកឈ្នះ <t:${Math.ceil(g.endsAt / 1000)}:R>។\n` +
+        `អ្នកចូលរួម៖ **${g.entrants.size}**`),
     ));
     if (!result) {
       container.addActionRowComponents(new ActionRowBuilder().addComponents(
-        button(`kkg:${g.id}`, 'Join', ButtonStyle.Success).setEmoji('🎉'),
+        button(`kkg:${g.id}`, 'ចូលរួម', ButtonStyle.Success).setEmoji('🎉'),
       ));
     }
     return cards([container]);
@@ -214,14 +273,14 @@ export function createBot(store, {
     const { user, channelId } = i;
     const prize = i.options.getInteger('amount', true);
     const minutes = i.options.getInteger('minutes') ?? GIVEAWAY_MINUTES;
-    if (minutes > MAX_GIVEAWAY_MINUTES) return i.reply(ephemeral(`A giveaway can last up to ${MAX_GIVEAWAY_MINUTES} minutes.`));
+    if (minutes > MAX_GIVEAWAY_MINUTES) return i.reply(ephemeral(`ការចែករង្វាន់មានរយៈពេលយូរបំផុត ${MAX_GIVEAWAY_MINUTES} នាទី។`));
     if ([...giveaways.values()].some((g) => g.host === user.id && g.channelId === channelId)) {
-      return i.reply(ephemeral('You already have a giveaway running here.'));
+      return i.reply(ephemeral('អ្នកមានការចែករង្វាន់មួយកំពុងដំណើរការនៅទីនេះហើយ។'));
     }
     const id = `give-${i.id}`;
     // The prize is held like a bet, so a restart hands it back.
     if (!store.placeBet(id, user.id, 'giveaway', prize)) {
-      return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(user.id))}.`));
+      return i.reply(notEnough(user.id));
     }
     const g = { id, host: user.id, channelId, prize, endsAt: Date.now() + minutes * 60_000, entrants: new Set() };
     giveaways.set(id, g);
@@ -245,13 +304,13 @@ export function createBot(store, {
     if (winner) store.awardPrize(g.id, winner);
     else store.refundRound(g.id);
     const result = winner
-      ? `🏆 <@${winner}> won **${coins(g.prize)}** coins!\nJoined: **${g.entrants.size}**`
-      : 'Nobody joined, so the coins went back to the host.';
+      ? `🏆 <@${winner}> ឈ្នះ **${coins(g.prize)}**!\nអ្នកចូលរួម៖ **${g.entrants.size}**`
+      : 'គ្មានអ្នកចូលរួម លុយត្រូវបានប្រគល់ឲ្យម្ចាស់វិញ។';
     await g.message.edit(giveawayCard(g, result)).catch(console.error);
     if (winner) {
       await g.message.reply({
         content: `<@${winner}>`, // only plain text pings; mentions inside an embed don't
-        embeds: [note(`🎉 <@${winner}>, you won **${coins(g.prize)}** coins from <@${g.host}>.`, GREEN)],
+        embeds: [note(`🎉 <@${winner}> អ្នកឈ្នះ **${coins(g.prize)}** ពី <@${g.host}>។`, GREEN)],
         allowedMentions: { users: [winner] },
       }).catch(console.error);
     }
@@ -259,9 +318,9 @@ export function createBot(store, {
 
   async function onJoin(i) {
     const g = giveaways.get(i.customId.slice('kkg:'.length));
-    if (!g) return i.reply(ephemeral('That giveaway has ended.'));
-    if (g.host === i.user.id) return i.reply(ephemeral('You cannot join your own giveaway.'));
-    if (g.entrants.has(i.user.id)) return i.reply(ephemeral('You are already in. Good luck.'));
+    if (!g) return i.reply(ephemeral('ការចែករង្វាន់នេះចប់ហើយ។'));
+    if (g.host === i.user.id) return i.reply(ephemeral('អ្នកមិនអាចចូលរួមការចែករង្វាន់របស់ខ្លួនឯងទេ។'));
+    if (g.entrants.has(i.user.id)) return i.reply(ephemeral('អ្នកបានចូលរួមហើយ។ សូមសំណាងល្អ។'));
     g.entrants.add(i.user.id);
     return i.update(giveawayCard(g));
   }
@@ -270,18 +329,29 @@ export function createBot(store, {
     const { channelId, user } = i;
     switch (i.commandName) {
       case 'klaklok': {
-        if ([...rounds.values()].some((r) => r.host === user.id && r.channelId === channelId)) {
-          return i.reply(ephemeral('You already have a table open here. Pick a symbol on it.'));
+        // One table per channel, shared by everyone in it.
+        const open = [...rounds.values()].find((r) => r.channelId === channelId);
+        if (open) {
+          if (!i.stake) return i.reply(ephemeral('មានតុបើកនៅទីនេះហើយ។ ចុចរូបនៅលើតុនោះដើម្បីចាក់។'));
+          open.stakes.set(user.id, i.stake);
+          return i.reply(ephemeral(`ចុចរូបនៅលើតុ ដើម្បីចាក់ **${coins(i.stake)}**។`));
         }
-        const round = { id: i.id, channelId, host: user.id, command: i, stake: i.stake };
+        const round = {
+          id: i.id, channelId, host: user.id, command: i, endsAt: Date.now() + tableMs,
+          bets: new Map(), stakes: new Map(i.stake ? [[user.id, i.stake]] : []), queue: Promise.resolve(),
+        };
         rounds.set(round.id, round);
         try {
-          await i.reply(table(round));
+          // Queued like every edit, so a fast bet waits for the table to exist.
+          const posted = i.reply(table(round));
+          round.queue = posted.catch(() => {});
+          await posted;
         } catch (err) {
           rounds.delete(round.id);
+          store.refundRound(round.id);
           throw err;
         }
-        round.timer = setTimeout(() => expire(round), tableMs);
+        round.timer = setTimeout(() => spin(round).catch(console.error), Math.max(0, round.endsAt - Date.now()));
         return;
       }
       case 'balance': {
@@ -289,40 +359,47 @@ export function createBot(store, {
         const bank = store.bank(user.id);
         const net = won - lost;
         return i.reply(privateEmbed(new EmbedBuilder()
-          .setTitle('💰 Your balance')
+          .setTitle('💰 លុយរបស់អ្នក')
           .setColor(net < 0 ? 0xd9443a : 0xe0a526)
-          .setDescription(`<@${user.id}>, here are your coins.`)
+          .setDescription(`<@${user.id}> នេះជាលុយរបស់អ្នក។`)
           .addFields(
-            { name: '👛 Wallet', value: coins(balance), inline: true },
-            { name: '🏦 Bank', value: coins(bank), inline: true },
-            { name: 'Total', value: coins(balance + bank), inline: true },
-            { name: '📈 Won', value: `+${coins(won)}`, inline: true },
-            { name: '📉 Lost', value: `-${coins(lost)}`, inline: true },
-            { name: 'Overall', value: `${net > 0 ? '+' : ''}${coins(net)}`, inline: true },
+            { name: '👛 កាបូប', value: coins(balance), inline: true },
+            { name: '🏦 ធនាគារ', value: coins(bank), inline: true },
+            { name: 'សរុប', value: coins(balance + bank), inline: true },
+            { name: '📈 ឈ្នះ', value: `+${coins(won)}`, inline: true },
+            { name: '📉 ចាញ់', value: `-${coins(lost)}`, inline: true },
+            { name: 'លទ្ធផលរួម', value: `${net > 0 ? '+' : ''}${coins(net)}`, inline: true },
           )));
       }
       case 'daily': {
         const r = store.daily(user.id);
         const embed = new EmbedBuilder().setColor(r.claimed ? 0x3ba55d : 0xe0a526);
         embed.setDescription(r.claimed
-          ? `*“${inspire()}”*\n\n<@${user.id}>, **+${coins(DAILY_AMOUNT)}** coins are yours.\nBalance: **${coins(r.balance)}**`
-          : `*“Good things come to those who wait.”*\n\nYou already claimed today. Come back <t:${Math.ceil(r.nextAt / 1000)}:R>.`);
-        return i.reply(privateEmbed(embed.setTitle(r.claimed ? '🌅 A new day, a new chance' : '⏳ Your next reward is on its way')));
+          ? `*“${inspire()}”*\n\n<@${user.id}> អ្នកទទួលបាន **+${coins(DAILY_AMOUNT)}**។\nសមតុល្យ៖ **${coins(r.balance)}**`
+          : `*“អ្នកចេះរង់ចាំ តែងបានរបស់ល្អ។”*\n\nថ្ងៃនេះអ្នកបានទទួលហើយ។ ត្រឡប់មកវិញ <t:${Math.ceil(r.nextAt / 1000)}:R>។`);
+        return i.reply(privateEmbed(embed.setTitle(r.claimed ? '🌅 ថ្ងៃថ្មី ឱកាសថ្មី' : '⏳ រង្វាន់បន្ទាប់កំពុងមក')));
+      }
+      case 'resetmoney': {
+        if (!isMoneyAdmin(user)) return i.reply(ephemeral('អ្នកគ្មានសិទ្ធិកំណត់លុយឡើងវិញទេ។'));
+        resets.set(i.id, user.id);
+        return i.reply({
+          embeds: [note('⚠️ លុយក្នុងកាបូប និងធនាគាររបស់**គ្រប់គ្នា** នឹងត្រូវកំណត់ឡើងវិញ។ មិនអាចត្រឡប់វិញបានទេ។', RED)],
+          components: [new ActionRowBuilder().addComponents(button(`kkr:${i.id}`, 'បញ្ជាក់ការកំណត់ឡើងវិញ', ButtonStyle.Danger))],
+          flags: MessageFlags.Ephemeral,
+        });
       }
       case 'addmoney': {
-        if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator) && !isOwner(user.id)) {
-          return i.reply(ephemeral('Only server administrators can add coins.'));
-        }
+        if (!isMoneyAdmin(user)) return i.reply(ephemeral('អ្នកគ្មានសិទ្ធិបន្ថែមលុយទេ។'));
         const player = i.options.getUser('player', true);
-        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
+        if (player.bot) return i.reply(ephemeral('Bot មិនអាចមានលុយបានទេ។'));
         const amount = i.options.getInteger('amount', true);
         if (amount > MAX_COINS - store.balance(player.id) - store.bank(player.id)) {
-          return i.reply(ephemeral(`A player can hold at most ${coins(MAX_COINS)} coins.`));
+          return i.reply(ephemeral(`អ្នកលេងម្នាក់មានលុយបានច្រើនបំផុត ${coins(MAX_COINS)}។`));
         }
         const balance = store.addCoins(player.id, amount);
         return i.reply({
-          embeds: [note(`<@${user.id}> gave <@${player.id}> **${coins(amount)}** coins.\nBalance: **${coins(balance)}**`, GREEN)
-            .setTitle('💵 Coins added')],
+          embeds: [note(`<@${user.id}> បានបន្ថែម **${coins(amount)}** ឲ្យ <@${player.id}>។\nសមតុល្យ៖ **${coins(balance)}**`, GREEN)
+            .setTitle('💵 បានបន្ថែមលុយ')],
           allowedMentions: { parse: [] },
         });
       }
@@ -332,73 +409,73 @@ export function createBot(store, {
         const amount = i.options.getInteger('amount', true);
         if (!store[i.commandName](user.id, amount)) {
           return i.reply(ephemeral(deposit
-            ? `Not enough coins. Your wallet has ${coins(store.balance(user.id))}.`
-            : `Not enough coins. Your bank has ${coins(store.bank(user.id))}.`));
+            ? `លុយមិនគ្រប់ទេ។ កាបូបរបស់អ្នកមាន ${coins(store.balance(user.id))}។`
+            : `លុយមិនគ្រប់ទេ។ ធនាគាររបស់អ្នកមាន ${coins(store.bank(user.id))}។`));
         }
         return i.reply(privateEmbed(note(
-          `<@${user.id}> ${deposit ? 'deposited' : 'withdrew'} **${coins(amount)}** coins.`, GREEN,
-        ).setTitle(deposit ? '🏦 Deposited' : '👛 Withdrawn').addFields(
-          { name: '👛 Wallet', value: coins(store.balance(user.id)), inline: true },
-          { name: '🏦 Bank', value: coins(store.bank(user.id)), inline: true },
+          `<@${user.id}> បាន${deposit ? 'ដាក់' : 'ដក'} **${coins(amount)}**។`, GREEN,
+        ).setTitle(deposit ? '🏦 បានដាក់ប្រាក់' : '👛 បានដកប្រាក់').addFields(
+          { name: '👛 កាបូប', value: coins(store.balance(user.id)), inline: true },
+          { name: '🏦 ធនាគារ', value: coins(store.bank(user.id)), inline: true },
         )));
       }
       case 'fish': {
         const r = store.fish(user.id);
-        if (!r.ok) return i.reply(ephemeral(`The fish are hiding. Cast again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        if (!r.ok) return i.reply(ephemeral(`ត្រីកំពុងលាក់ខ្លួន។ ស្ទូចម្ដងទៀត <t:${Math.ceil(r.nextAt / 1000)}:R>។`));
         return i.reply({
           embeds: [note(
-            `<@${user.id}> caught ${r.name} worth **${coins(r.amount)}** coins.` +
-            `${r.blessed ? '\n✨ Doubled by your blessing.' : ''}\nWallet: **${coins(r.balance)}**`,
+            `<@${user.id}> ស្ទូចបាន ${r.name} តម្លៃ **${coins(r.amount)}**។` +
+            `${r.blessed ? '\n✨ ពរជ័យធ្វើឲ្យបានទ្វេដង។' : ''}\nកាបូប៖ **${coins(r.balance)}**`,
             r.amount ? GREEN : GOLD,
-          ).setTitle('🎣 Fishing')],
+          ).setTitle('🎣 ស្ទូចត្រី')],
           allowedMentions: { parse: [] },
         });
       }
       case 'bless': {
         const r = store.bless(user.id);
-        if (!r.ok) return i.reply(ephemeral(`You can be blessed again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+        if (!r.ok) return i.reply(ephemeral(`អ្នកអាចសុំពរម្ដងទៀត <t:${Math.ceil(r.nextAt / 1000)}:R>។`));
         return i.reply(privateEmbed(note(
-          `For ${BLESS_MS / 60_000} minutes (until <t:${Math.ceil(r.until / 1000)}:t>) your fishing pays double ` +
-          `and stealing works ${BLESSED_STEAL_PERCENT}% of the time instead of ${STEAL_PERCENT}%.`,
-        ).setTitle('✨ You are blessed')));
+          `រយៈពេល ${BLESS_MS / 60_000} នាទី (ដល់ <t:${Math.ceil(r.until / 1000)}:t>) ការស្ទូចត្រីបានលុយទ្វេដង ` +
+          `ហើយការលួចជោគជ័យ ${BLESSED_STEAL_PERCENT}% ជំនួសឲ្យ ${STEAL_PERCENT}%។`,
+        ).setTitle('✨ អ្នកបានទទួលពរ')));
       }
       case 'steal': {
         const player = i.options.getUser('player', true);
-        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
-        if (player.id === user.id) return i.reply(ephemeral('You cannot steal from yourself.'));
+        if (player.bot) return i.reply(ephemeral('Bot មិនអាចមានលុយបានទេ។'));
+        if (player.id === user.id) return i.reply(ephemeral('អ្នកមិនអាចលួចខ្លួនឯងបានទេ។'));
         const r = store.steal(user.id, player.id);
         if (r.status === 'poorVictim') {
-          return i.reply(ephemeral(`<@${player.id}> has less than ${STEAL_MINIMUM} coins in their wallet.`));
+          return i.reply(ephemeral(`<@${player.id}> មានលុយក្នុងកាបូបតិចជាង ${STEAL_MINIMUM}។`));
         }
         if (r.status === 'poorThief') {
-          return i.reply(ephemeral(`You need at least ${STEAL_MINIMUM} coins in your wallet to try.`));
+          return i.reply(ephemeral(`អ្នកត្រូវមានយ៉ាងតិច ${STEAL_MINIMUM} ក្នុងកាបូប ទើបអាចលួចបាន។`));
         }
         if (r.status === 'wait') {
-          return i.reply(ephemeral(`Lie low. You can steal again <t:${Math.ceil(r.nextAt / 1000)}:R>.`));
+          return i.reply(ephemeral(`សូមពួនសិន។ អ្នកអាចលួចម្ដងទៀត <t:${Math.ceil(r.nextAt / 1000)}:R>។`));
         }
         const stole = r.status === 'stole';
         return i.reply({
           embeds: [note(
             (stole
-              ? `<@${user.id}> stole **${coins(r.amount)}** coins from <@${player.id}>.`
-              : `<@${user.id}> was caught and paid <@${player.id}> **${coins(r.amount)}** coins.`) +
-            `\nWallet: **${coins(r.balance)}**`,
+              ? `<@${user.id}> លួចបាន **${coins(r.amount)}** ពី <@${player.id}>។`
+              : `<@${user.id}> ត្រូវគេចាប់បាន ហើយសង <@${player.id}> **${coins(r.amount)}**។`) +
+            `\nកាបូប៖ **${coins(r.balance)}**`,
             stole ? GREEN : RED,
-          ).setTitle(stole ? '🥷 Clean getaway' : '🚨 Caught')],
+          ).setTitle(stole ? '🥷 លួចបានសម្រេច' : '🚨 ត្រូវគេចាប់')],
           allowedMentions: { parse: [] },
         });
       }
       case 'give': {
         const player = i.options.getUser('player', true);
-        if (player.bot) return i.reply(ephemeral('Bots cannot hold coins.'));
-        if (player.id === user.id) return i.reply(ephemeral('You cannot give coins to yourself.'));
+        if (player.bot) return i.reply(ephemeral('Bot មិនអាចមានលុយបានទេ។'));
+        if (player.id === user.id) return i.reply(ephemeral('អ្នកមិនអាចចែកលុយឲ្យខ្លួនឯងបានទេ។'));
         const amount = i.options.getInteger('amount', true);
         if (!store.transfer(user.id, player.id, amount)) {
-          return i.reply(ephemeral(`Not enough coins. You have ${coins(store.balance(user.id))}.`));
+          return i.reply(notEnough(user.id));
         }
         return i.reply({
-          embeds: [new EmbedBuilder().setTitle('🎁 Coins sent').setColor(0x3ba55d)
-            .setDescription(`<@${user.id}> gave <@${player.id}> **${coins(amount)}** coins.`)],
+          embeds: [new EmbedBuilder().setTitle('🎁 បានផ្ញើលុយ').setColor(0x3ba55d)
+            .setDescription(`<@${user.id}> បានផ្ញើ **${coins(amount)}** ឲ្យ <@${player.id}>។`)],
           allowedMentions: { parse: [] },
         });
       }
@@ -406,14 +483,14 @@ export function createBot(store, {
         return startGiveaway(i);
       case 'leaderboard': {
         const top = store.leaderboard();
-        if (!top.length) return i.reply({ embeds: [note('No players yet.')] });
+        if (!top.length) return i.reply({ embeds: [note('មិនទាន់មានអ្នកលេងទេ។')] });
         // Looking up names can take longer than the 3 seconds Discord allows for a first answer.
         await i.deferReply?.();
         const players = await Promise.all(top.map(async ({ user: id, balance }) => {
           const member = await i.guild?.members.fetch(id).catch(() => null);
           // Players from other servers aren't members here, so fall back to their account name.
           const account = member ? null : await i.client?.users.fetch(id).catch(() => null);
-          return { name: member?.displayName ?? account?.displayName ?? 'Player', balance };
+          return { name: member?.displayName ?? account?.displayName ?? 'អ្នកលេង', balance };
         }));
         return i.editReply(cards(
           [card().addMediaGalleryComponents(picture('top.png'))],
@@ -427,35 +504,30 @@ export function createBot(store, {
         ));
       case 'rules':
         return i.reply(privateEmbed(note(
-          `**Kla Klok** uses 3 dice with six symbols: ${Object.keys(SYMBOLS).map((k) => `${icon(k)} ${SYMBOLS[k].name}`).join(', ')}.\n` +
-          'Pick one symbol and the dice spin. If your symbol shows on 1, 2 or 3 dice, you get your bet back plus 1×, 2× or 3× it. ' +
-          'If it does not show, you lose that bet. ' +
-          `The dice are weighted: your symbol shows ${WIN_PERCENT}% of the time.\n` +
-          `Earn more with fishing and stealing. Coins in your bank cannot be stolen. A blessing (every ${BLESS_WAIT_MS / 3_600_000} hour) helps both.\n` +
-          'Coins are for fun only and have no money value.',
+          `**ខ្លាឃ្លោក** ប្រើគ្រាប់ឡុកឡាក់ ៣ គ្រាប់ មានរូប ៦៖ ${Object.keys(SYMBOLS).map(label).join(', ')}។\n` +
+          `ពេលមាននរណាម្នាក់បើកតុ គ្រប់គ្នាមានពេល ${tableMs / 1000} វិនាទីដើម្បីចាក់ ហើយអាចចាក់ច្រើនរូបបាន។ ` +
+          'បើរូបរបស់អ្នកចេញ ១ ២ ឬ ៣ គ្រាប់ អ្នកបានលុយដើមវិញ បូកនឹង ១ ២ ឬ ៣ ដងនៃលុយចាក់។ ' +
+          'បើមិនចេញ អ្នកចាញ់លុយចាក់នោះ។ ' +
+          `បើគ្រប់គ្នាចាក់រូបតែមួយ រូបនោះចេញ ${WIN_PERCENT}% ។ បើចាក់រូបផ្សេងគ្នា គ្រាប់ឡុកឡាក់ក្រឡុកដោយស្មើភាព។\n` +
+          `រកលុយបន្ថែមដោយស្ទូចត្រី និងលួច។ លុយក្នុងធនាគារមិនអាចលួចបានទេ។ ពរជ័យ (រៀងរាល់ ${BLESS_WAIT_MS / 3_600_000} ម៉ោង) ជួយទាំងពីរ។\n` +
+          'លុយក្នុងហ្គេមសម្រាប់កម្សាន្តតែប៉ុណ្ណោះ គ្មានតម្លៃជាប្រាក់ពិតទេ។',
         )));
     }
   }
 
-  // The table a button or form belongs to, or a reply saying why it can't be used.
-  function useTable(i, roundId) {
-    const round = rounds.get(roundId);
-    if (!round) return { refusal: ephemeral('That table is closed. Type kjak or /klaklok to play.') };
-    if (round.host !== i.user.id) {
-      return { refusal: ephemeral(`That is <@${round.host}>'s table. Type kjak or /klaklok to open your own.`) };
-    }
-    return { round };
-  }
+  const tableClosed = () => ephemeral('តុនេះបិទហើយ។ វាយ kjak ឬ /klaklok ដើម្បីបើកតុថ្មី។');
 
   async function onBet(i) {
     const [prefix, roundId, , symbol] = i.customId.split(':');
     if (prefix !== 'kk') return;
     // The table may have closed while the player was typing.
-    const { round, refusal } = useTable(i, roundId);
-    if (refusal) return i.reply(refusal);
+    const round = rounds.get(roundId);
+    if (!round) return i.reply(tableClosed());
     const typed = i.fields.getTextInputValue('amount').replace(/[\s,]/g, '');
     const amount = Number(typed);
-    if (!/^\d+$/.test(typed) || !Number.isSafeInteger(amount) || amount < 1) return i.reply(ephemeral('Type a whole number of coins, like 100.'));
+    if (!/^\d+$/.test(typed) || !Number.isSafeInteger(amount) || amount < 1) {
+      return i.reply(ephemeral('សូមវាយចំនួនលុយជាលេខគត់ ដូចជា 100។'));
+    }
     return play(i, round, symbol, amount);
   }
 
@@ -475,7 +547,6 @@ export function createBot(store, {
       id: message.id,
       guildId: message.guildId,
       guild: message.guild,
-      memberPermissions: message.member?.permissions,
       client: message.client,
       channelId: message.channelId,
       user: message.author,
@@ -495,7 +566,7 @@ export function createBot(store, {
     const i = fromMessage(message, command);
     if (command.usage) return i.reply(ephemeral(command.usage));
     if (command.player) {
-      if (!i.options.getUser()) return i.reply(ephemeral('I could not find that player.'));
+      if (!i.options.getUser()) return i.reply(ephemeral('រកអ្នកលេងនោះមិនឃើញទេ។'));
     }
     return onCommand(i);
   }
@@ -503,10 +574,11 @@ export function createBot(store, {
   async function onButton(i) {
     const [prefix, roundId, action, symbol] = i.customId.split(':');
     if (prefix !== 'kk' || action !== 'bet') return;
-    const { round, refusal } = useTable(i, roundId);
-    if (refusal) return i.reply(refusal);
+    const round = rounds.get(roundId);
+    if (!round) return i.reply(tableClosed());
     // `kjak 100` already says how much, so no pop-up.
-    if (round.stake) return play(i, round, symbol, round.stake);
+    const stake = round.stakes.get(i.user.id);
+    if (stake) return play(i, round, symbol, stake);
     return i.showModal(betForm(round, symbol, store.balance(i.user.id)));
   }
 
@@ -515,15 +587,15 @@ export function createBot(store, {
     async handle(i) {
       if (!i.inGuild()) return;
       if (i.isChatInputCommand()) return onCommand(i);
-      if (i.isButton()) return i.customId.startsWith('kkg:') ? onJoin(i) : onButton(i);
+      if (i.isButton()) {
+        if (i.customId.startsWith('kkr:')) return onReset(i);
+        return i.customId.startsWith('kkg:') ? onJoin(i) : onButton(i);
+      }
       if (i.isModalSubmit()) return onBet(i);
     },
     // Cancels open tables and giveaways, and returns the coins.
     shutdown() {
-      for (const round of rounds.values()) clearTimeout(round.timer);
-      rounds.clear();
-      for (const g of giveaways.values()) clearTimeout(g.timer);
-      giveaways.clear();
+      cancelAll();
       store.refundAll();
     },
   };
